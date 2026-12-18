@@ -7,7 +7,10 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).resolve().parent
-PIN = "cd12bf72b77605b72d544c947537df26a6ea8e7ef7b3dcb73973813a0487cdec"
+PINS = {
+    "d4a44ba59d52ecbce919aad387afc563ad262979b55d084f72beff9650d96d68",  # 0.2.33
+    "8857011b755cca3739d096fc1a7ca300b3fea035e4dce8b3326ec0250178e8b8",  # 0.2.34
+}
 
 
 def sha(path):
@@ -29,7 +32,7 @@ def instrument(src):
     before('                int sfx_match = 0;\n                bool dfr_lookup',
            '                int stock_d6 = 0;')
     before('                    if (first_window) T = merge_T > 0 ? merge_T : 1;', """
-                    if (req_df2 && draft_on && !first_window && S_mtp == 6 && T >= 1 && T <= 6) {
+                    if (req_df2 && draft_on && !first_window && !srv_ubtree_req && !sam_fast_skip_round && S_mtp == 6 && T >= 1 && T <= 6) {
                         stock_d6 = T;
                         T = feedback.width(dprob.data(), dprob.size());
                     }""")
@@ -48,7 +51,7 @@ def instrument(src):
 def build(root, d):
     obj = root / "legacy-build/obj"
     src = root / "source/engine/src/program/generate.cpp"
-    if sha(src) != PIN or not (obj / "strata").is_file():
+    if sha(src) not in PINS or not (obj / "strata").is_file():
         raise SystemExit("Unexpected engine source or objects. Revalidate before porting.")
     data = json.loads((HERE / "fit.json").read_text())
     table = data["table"]
@@ -78,5 +81,5 @@ def build(root, d):
     link[link.index("-o") + 1] = str(d / "strata")
     for cmd in [compile_cmd, link]:
         subprocess.run(cmd, cwd=obj, check=True)
-    print(json.dumps(dict(base=sha(obj / "strata"), source=PIN, fit=sha(HERE/"fit.json"),
+    print(json.dumps(dict(base=sha(obj / "strata"), source=sha(src), fit=sha(HERE/"fit.json"),
                           executable=sha(d/"strata"), compile=compile_cmd, link=link)), flush=True)

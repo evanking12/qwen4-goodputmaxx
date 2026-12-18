@@ -2,7 +2,11 @@
 
 The primary question was how many correct responses a single busy local client could get within two latency targets. The secondary question was what changed when we held the model files fixed. The [full results](report.md) give both answers. All measurements are local adaptations. No scores were submitted to a leaderboard.
 
-## Configuration
+## Study boundaries
+
+The [version study](versions.md) uses a separate [measurement table](../results/repeat/README.md) with 36 launches on the same frozen questions. It includes Compact v2 on two software versions, Compact v3, both custom builds and a closer matched stock IQ2_S control. The original study below used different launch settings. Its A–E labels, development choices, external benchmark results and uncertainty estimates apply to that study alone.
+
+## Original configuration
 
 The desktop ran Ubuntu 26.04.1 with one NVIDIA GeForce RTX 4080 SUPER (16 GB), driver 595.112.07, Ryzen 7 9800X3D and 32 GB nominal host memory. The local CUDA build targeted SM 8.9. The Strata CLI was 0.2.29 with terminal build 0.1.78. The packaged engine component was 0.1.77. [Engine hashes and upstream revisions](../results/sources.json) identify the tested builds.
 
@@ -12,7 +16,7 @@ All main arms used one local streaming client, one serving slot, a requested 131
 
 | Arm | Model files and serving settings | Reasoning wrap-up |
 |---|---|---|
-| A | [Strata Compact](https://github.com/Niko1221/Strata/blob/main/docs/SETTINGS.md) launcher defaults, vision enabled, MTP 2, INT8 KV, 512-token prefill, 10,240 GPU expert slots initially | None |
+| A | [Strata Compact v2](https://github.com/Niko1221/Strata/blob/main/docs/SETTINGS.md) launcher defaults, vision enabled, MTP 2, INT8 KV, 512-token prefill, 10,240 GPU expert slots initially | None |
 | B | Packaged native engine, GSQ-RCO-IQ2_S trunk, IQ4_NL PLE side file and tokenizer shared with C–E, MTP 3, INT8 KV, 4,096-token prefill, automatic expert sizing | None |
 | C | Same files as B, custom engine, settings below | None |
 | D | Same serving setup as C, called Speed | 1,024 |
@@ -31,7 +35,7 @@ The tuned engine starts with all 10,240 expert slots on GPU 0. On long inputs an
 | Holdout D then A | 1,200 | 600 distinct routine cases × 2 |
 | Quick checks and prompt controls | 448 | Seven visits to the same 64 development questions |
 | AIPerf | 576 | Four configurations × three traffic patterns × the same 48 prompts |
-| **Total in the release** | **11,504** | **Request observations, with repeats** |
+| **Total in the original study** | **11,504** | **Request observations, with repeats** |
 
 The 210 preliminary pilot attempts and warmups are excluded. The pilot included ten long-context probes per configuration. Full RULER and SWE-bench Live did not run. The 1,680 MMLU-Pro extraction rows are alternative grades of existing generations. The hard coding subset, development checks, no-reuse views and other slices also overlap. Never sum benchmark percentages into a single model score.
 
@@ -49,7 +53,7 @@ The [external case index](../evaluation/external.csv) records IDs and user-text 
 
 ## Timing and controls
 
-A low-effort concise warmup precedes measurement. Timings exclude startup, preload, warmup and scoring. C/D development requests were interleaved, as were the tuned variants on applicable external tests. Packaged configurations ran separately. Holdout ran once each in D → A order. There was no balanced full repeat. The 64-prompt diagnostic A0 omits the explicit effort and suffix, leaving sampling and total allowance fixed. F removes the suffix from C. CplainControl restores it in the same visit. These diagnostics are separate from the main comparison.
+A low-effort concise warmup precedes measurement. Timings exclude startup, preload, warmup and scoring. C/D development requests were interleaved, as were the tuned variants on applicable external tests. Packaged configurations ran separately. Holdout ran once each in D → A order. The later study repeats the questions in both launch orders on separately recorded configurations. The 64-prompt diagnostic A0 omits the explicit effort and suffix, leaving sampling and total allowance fixed. F removes the suffix from C. CplainControl restores it in the same visit. These diagnostics are separate from the main comparison.
 
 - **Interactive goodput** = 60 × correct completed requests meeting both targets / sum of client seconds across all requests. Routine and MMLU-Pro use 2 s to first visible text and 10 s to completion. Math, code and tools use 10 s and 60 s. A tool-only reply uses its first function payload. Empty role updates and private reasoning do not start the visible clock. The first-visible percentile excludes replies without visible content. Those attempts stay in the goodput denominator.
 - **[AIPerf](https://github.com/ai-dynamo/aiperf) load checks** use elapsed time from first submission to last completion, including queueing. Each profile has one excluded warmup. The same prompts ran at concurrency one, concurrency four, then fixed arrivals of 0.8 requests/s with up to 48 outstanding. The client regraded streams and timed the first visible text. The engine served one request at a time. The traces do not separately measure network and scheduler overhead.

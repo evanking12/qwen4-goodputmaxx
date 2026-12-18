@@ -32,6 +32,33 @@ def save(name):
     svg=Rsvg.Handle.new_from_data(data.encode())
     svg.get_pixbuf().savev(str(out/(name+'.png')), 'png', [], [])
 
+# Both headline configurations use the packaged 0.2.34 executable.
+current = {r['visit']: r for r in read('repeat/summary.csv') if r['task'] == 'all'}
+compact, speed = current['78A'], current['78B']
+ratio = float(speed['rate']) / float(compact['rate'])
+start(680, 'PACKAGED STRATA 0.2.34', f'{ratio:.2f}× as many correct, on-time answers per minute',
+      '600 prompts in two passes   •   First visible text ≤ 2 s   •   Complete ≤ 10 s   •   One client')
+for i, (label, row, color) in enumerate([('Compact v3', compact, muted), ('Speed · IQ2_S', speed, teal)]):
+    y = 216 + 94*i
+    value = float(row['rate'])
+    t(56, y+39, label, 25, ink, True)
+    rect(319, y, 776, 57, '#e7edf1', 6)
+    rect(319, y, 776*value/100, 57, color, 6)
+    t(1224, y+40, f'{value:.2f}', 31, color, True, 'end')
+for i, (title, key, unit) in enumerate([('Accuracy', 'passed', 'of 1,200 attempts'),
+                                        ('Median completion', 'median_ms', 'milliseconds'),
+                                        ('Engine decode', 'decode_tps', 'tokens per second')]):
+    x = 56+i*396
+    values = [f"{int(r[key])/int(r['n']):.2%}" if key == 'passed' else f"{float(r[key]):.0f}"
+              for r in (compact, speed)]
+    rect(x, 414, 376, 147, '#e8eef3', 10)
+    t(x+22, 451, title, 21, grey, True)
+    t(x+22, 501, ' → '.join(values), 32 if i == 0 else 37, ink, True)
+    t(x+22, 537, unit, 20, grey)
+t(56, 611, 'Same packaged engine and prompt. Speed changed weights, placement, drafting and reasoning budget.', 21, ink)
+t(56, 647, 'Rates use all active request time, including wrong and late answers. Both passes count.', 20, grey)
+save('packaged')
+
 a,d=[metrics['holdout','all',arm] for arm in 'AD']
 ratio=float(d['hits_min'])/float(a['hits_min'])
 start(680,'HELD-OUT ROUTINE TASKS',f'{ratio:.2f}× as many correct, on-time answers per minute',

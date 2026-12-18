@@ -15,8 +15,8 @@ V = H/'.local/share/strata/Strata-data/packs/qwen4-35b-a3b-gsq-rco-iq2_s/tokeniz
 def sha(f):
     return hashlib.sha256(f.read_bytes()).hexdigest()
 
-def source(f, pin):
-    if sha(f) != pin:
+def source(f, *pins):
+    if sha(f) not in pins:
         raise ValueError('Unexpected source '+str(f))
     return f.read_text()
 
@@ -33,7 +33,8 @@ def selector():
     # output buffer contract remain unchanged for other users of the library.
     cu = S/'src/kernels/cuda/dflash2.cu'
     cc = S/'src/core/dflash2.cpp'
-    s = source(cu,'1170eced2e73f6f09c52b679cb4bf96c1ab2708ac1c66f50676b49f56b30890a')
+    s = source(cu,'58080e2da1e7a1b991eb5c0c75c72b34c01c9cb1ac316c77dd7dcfc8c47beb41',
+             '3021852d4f38af83f25dd9eecfc3b3474e7d0eecd6a27f7ac60172010e8ca812')
     start=s.index('__global__ void select_walk_kernel(')
     end=s.index('__global__ void tap_rows_kernel',start)
     walk=change(s[start:end],'float* out_prob_) {','float* out_prob_, float* runner) {')
@@ -45,19 +46,34 @@ def selector():
             }
             b = 1 + i * kDf2TopK + bj;''')
     s=s[:start]+walk+s[end:]
-    signature=s[s.rindex('void df2_select('):s.index(' {',s.rindex('void df2_select('))]
+    # Locate the pair-scratch overload explicitly. Upstream also has tree selectors.
+    overload='void df2_select('
+    if s.count(overload)!=2:
+        raise ValueError("Unexpected number of linear selector overloads")
+    begin=s.rindex(overload)
+    signature=s[begin:s.index(' {',begin)]
+    if not signature.endswith('float* pair_scratch)'):
+        raise ValueError('Unexpected linear selector contract')
     new=signature.replace('void df2_select(', 'void ctx6_select(')[:-1]+', float* runner)'
     call='ctx6_select(hp,unary,tok,pred_cb,succ_cb,rank,rows,anchor_tok,out_tok,out_prob,stream,cb_q4,pair_scratch,nullptr);'
     s=change(s,signature+' {',new+';\n'+signature+' {\n    '+call+'\n}\n'+new+' {')
     s=change(s,'0, st, pair_scratch, tok, rows, out_tok, out_prob);','0, st, pair_scratch, tok, rows, out_tok, out_prob, runner);')
     (B/'selector.cu').write_text(s)
-    d=source(cc,'8239008b723e58abf2adcaa00e273cefa7ce10f6243bf27f33b23640a161f162')
-    assert 'mapped(128 * 4, &hd, &dd)' in d and 'out_prob_ = (float*) dd + 16;' in d
-    d=change(d,'        df2_select(hsel_', '        strata::kernels::ctx6_select(hsel_')
+    d=source(cc,'9990618107ccb68c92d9cc75a6534c7f8c972db88baf2c14f83f5da87653ced7',
+             '750b225172eaa1b2c82b116ca6e8cb9bc3fb55f560ca7dd2ce0d784f47c727be')
+    assert 'mapped((r97_2br ? 1024 : 512) * 4, &hd, &dd)' in d and 'out_prob_ = (float*) dd + 16;' in d
+    # Only the standard linear path has the matching scratch/output contract.
+    d=change(d,'        df2_select(hsel_, topval_, toptok_,\n',
+             '        strata::kernels::ctx6_select(hsel_, topval_, toptok_,\n')
     # Slots 24..30 are free between probabilities (16..22) and tree output (32+).
     d=change(d,'                   reinterpret_cast<float*>(topscratch_));',
              '                   reinterpret_cast<float*>(topscratch_),out_prob_+8);')
-    d=change(d,'        const bool made = i < ndraft_;','''        if (i < 5 && ndraft_ >= 5) {
+    # Both draft_block_only and draft_finish read the same linear selector
+    # after cudaStreamSynchronize. The Eagle and tree paths are left alone.
+    needle='        const bool made = i < ndraft_;'
+    if d.count(needle)!=2:
+        raise ValueError("Expected two linear draft consumers")
+    d=d.replace(needle,'''        if (i < 5 && ndraft_ >= 5) {
             ctx6::runner.pos=s;
             ctx6::runner.alt[i]=((volatile int32_t*)h_out_)[8+i];
             ctx6::runner.id[i]=((volatile int32_t*)h_out_)[i];
@@ -72,9 +88,11 @@ def selector():
     run(c[:c.index('-MD')]+['-I'+str(P),'-iquote',cc.parent,'-c',B/'draft.cpp','-o',B/'draft.o'])
 
 def generate():
-    g=source(M/'generate.cpp','d22a12cc8541e2748c25a6bdc85ac02923e91258387da5693a7181f02fb9a3fe')
+    g=source(M/'generate.cpp','dad10160bfb2056f38ef7e280d0fdf9edb1f637fb7bdc33f464a12b986c40259',
+             'fcb3a4d3be58b99fde860e7b58883c75224d91f3a52d3c7fe432d63b2d78116f')
     subprocess.run(['patch','--batch','--fuzz=0','-o',B/'generate.cpp',M/'generate.cpp',P/'generation.patch'],check=True)
-    source(B/'generate.cpp','7dd4df496defce3dca9907d665307e46ab958558f05148bc74ae3c07c191f982')
+    source(B/'generate.cpp','22493cf528e179b45dbe8e5f912c56606be484bb5d357d39e6030f5fa305f089',
+             '832461fb3285fe5b68543143d733965651157b4a44ea70bf7fa594d19d0c3da8')
     cmd=json.loads((M/'build.json').read_text())['compile']
     for key,name in [('-o','generate.o'),('-MF','generate.d'),('-c','generate.cpp')]:
         cmd[cmd.index(key)+1]=B/name

@@ -1,5 +1,9 @@
 # Verify the numbers
 
+For the **36-launch version comparison**, run `python3 repeat/verify.py` from this directory. The [repeat guide](repeat/README.md) explains the 21,600 rows and four separate sets of comparisons. Run `python3 extended/verify.py` for the [development, prompt, load and retrieval panels](extended/README.md).
+
+## Original 11,504 observations
+
 Run `python3 verify.py` from this directory with Python 3.11+ and assertions enabled. No network access, model or third-party package is required. Expected output includes **3.578×** on the holdout, **3.320×** without deadlines and **3.095×** excluding IFEval. The displayed two-decimal ratios use the underlying unrounded values.
 
 The script checks timing eligibility, counts, elapsed time, throughput, energy totals where recorded, paired changes and score intervals across 299 summaries and 461 pairs. It also checks 12 load profiles and the development budget triggers. It computes a new task-stratified holdout ratio interval. This verifies arithmetic from supplied scores. It cannot independently recover the original text, power traces, changed-answer counts or test executions.
@@ -36,4 +40,4 @@ The serial targets are 2 s first visible / 10 s finish for routine and MMLU-Pro,
 | [kernel_comparison.csv](kernel_comparison.csv) | Earlier 609 vs 1909 grouped expert comparison. Rates are engine decode tokens/s, intervals are paired by prompt ID. The 64 concise turns per pass include multiple effort settings and were repeated in balanced order. Results are separate from the low-concise configuration comparison. |
 | [tool_latency.csv](tool_latency.csv) | Earlier 32 synthetic tool requests, in milliseconds to the first complete call. The original and updated scheduler both selected the right tool and arguments on every request. The matched flag indicates an identical normalized response. This suite measures a different workload from BFCL. |
 
-To check the README against the CSVs, run `python3 scripts/report.py --check` from the repository root. The script sources the narrative from [docs/report.md](../docs/report.md) and embeds it below the profile guide in the README. To regenerate the tables and embedded copy, omit `--check`. Regenerate the five charts with `python3 scripts/figures.py` using Python GObject, librsvg and DejaVu Sans. Verification does not require graphics libraries.
+To check the README against the CSVs, run `python3 scripts/report.py --check` from the repository root. The script regenerates the latest comparison and engine time breakdown from the repeat CSVs. It then embeds [docs/report.md](../docs/report.md) below the profile guide in the README. To regenerate the tables and embedded copy, omit `--check`. Regenerate the six PNG charts with `python3 scripts/figures.py` using Python GObject, librsvg and DejaVu Sans. Verification does not require graphics libraries.

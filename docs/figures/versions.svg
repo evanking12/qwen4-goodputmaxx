@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="640" viewBox="0 0 1120 640" role="img" aria-labelledby="title desc">
+<title id="title">Correct, on-time answers per active minute on a single RTX 4080 SUPER</title>
+<desc id="desc">Repeated routine prompts with two orders per setup. Blue indicates the primary comparison. A dark tick shows a separate study with a 1,024-token reasoning budget applied to every setup.</desc>
+<g font-family="DejaVu Sans, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="0" y="0" width="1120.00" height="640" fill="#f6f8fb" rx="18"/>
+<text x="37" y="40" font-size="15" font-weight="700" fill="#356187" text-anchor="start">QWEN4-35B-A3B   /   RTX 4080 SUPER   /   ONE STREAMING CLIENT</text>
+<text x="36" y="86" font-size="33" font-weight="700" fill="#102f4a" text-anchor="start">Correct, on-time answers per active minute</text>
+<rect x="38" y="114" width="29.00" height="13" fill="#1970a3" rx="3"/>
+<text x="76" y="127" font-size="16" font-weight="400" fill="#152e46" text-anchor="start">Main comparison</text>
+<path d="M254 109 L254 132" fill="none" stroke="#1b2433" stroke-width="4"/>
+<text x="267" y="127" font-size="16" font-weight="400" fill="#152e46" text-anchor="start">Same 1,024-token reasoning budget for every setup</text>
+<text x="38" y="178" font-size="16" font-weight="700" fill="#3f5b76" text-anchor="start">Setup</text>
+<text x="290" y="178" font-size="16" font-weight="700" fill="#3f5b76" text-anchor="end">Strata</text>
+<text x="320.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">0</text>
+<path d="M320.0 190 L320.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="422.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">20</text>
+<path d="M422.0 190 L422.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="524.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">40</text>
+<path d="M524.0 190 L524.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="626.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">60</text>
+<path d="M626.0 190 L626.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="728.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">80</text>
+<path d="M728.0 190 L728.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="830.0" y="178" font-size="14" font-weight="400" fill="#3f5b76" text-anchor="middle">100</text>
+<path d="M830.0 190 L830.0 519" fill="none" stroke="#dce3e8" stroke-width="1"/>
+<text x="913" y="178" font-size="16" font-weight="700" fill="#3f5b76" text-anchor="end">Main</text>
+<text x="1078" y="178" font-size="16" font-weight="700" fill="#3f5b76" text-anchor="end">Equal budget</text>
+<text x="38" y="224" font-size="18" font-weight="400" fill="#152e46" text-anchor="start">Compact v2</text>
+<text x="290" y="224" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.29</text>
+<rect x="320" y="206" width="123.13" height="22" fill="#1970a3" rx="3"/>
+<path d="M496.673486 200 L496.673486 234" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M496.673486 200 L496.673486 234" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="224" font-size="19" font-weight="700" fill="#146693" text-anchor="end">24.14</text>
+<text x="1078" y="224" font-size="19" font-weight="700" fill="#162431" text-anchor="end">34.64</text>
+<text x="38" y="279" font-size="18" font-weight="400" fill="#152e46" text-anchor="start">Compact v2</text>
+<text x="290" y="279" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.33</text>
+<rect x="320" y="261" width="175.41" height="22" fill="#1970a3" rx="3"/>
+<path d="M520.198307 255 L520.198307 289" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M520.198307 255 L520.198307 289" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="279" font-size="19" font-weight="700" fill="#146693" text-anchor="end">34.39</text>
+<text x="1078" y="279" font-size="19" font-weight="700" fill="#162431" text-anchor="end">39.25</text>
+<text x="38" y="334" font-size="18" font-weight="700" fill="#152e46" text-anchor="start">Compact v3</text>
+<text x="290" y="334" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.33</text>
+<rect x="320" y="316" width="190.91" height="22" fill="#1970a3" rx="3"/>
+<path d="M521.688017 310 L521.688017 344" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M521.688017 310 L521.688017 344" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="334" font-size="19" font-weight="700" fill="#146693" text-anchor="end">37.43</text>
+<text x="1078" y="334" font-size="19" font-weight="700" fill="#162431" text-anchor="end">39.55</text>
+<path d="M36 354 L1080 354" fill="none" stroke="#becddd" stroke-width="1"/>
+<text x="38" y="389" font-size="18" font-weight="400" fill="#152e46" text-anchor="start">Older Speed</text>
+<text x="290" y="389" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.29</text>
+<rect x="320" y="371" width="414.27" height="22" fill="#1970a3" rx="3"/>
+<path d="M738.273185 365 L738.273185 399" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M738.273185 365 L738.273185 399" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="389" font-size="19" font-weight="700" fill="#146693" text-anchor="end">81.23</text>
+<text x="1078" y="389" font-size="19" font-weight="700" fill="#162431" text-anchor="end">82.01</text>
+<text x="38" y="444" font-size="18" font-weight="700" fill="#152e46" text-anchor="start">IQ2_S · packaged</text>
+<text x="290" y="444" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.33</text>
+<rect x="320" y="426" width="431.40" height="22" fill="#1970a3" rx="3"/>
+<path d="M751.004621 420 L751.004621 454" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M751.004621 420 L751.004621 454" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="444" font-size="19" font-weight="700" fill="#146693" text-anchor="end">84.59</text>
+<text x="1078" y="444" font-size="19" font-weight="700" fill="#162431" text-anchor="end">84.51</text>
+<text x="38" y="499" font-size="18" font-weight="700" fill="#152e46" text-anchor="start">IQ2_S · port</text>
+<text x="290" y="499" font-size="16" font-weight="400" fill="#3f5b76" text-anchor="end">0.2.33</text>
+<rect x="320" y="481" width="435.82" height="22" fill="#1970a3" rx="3"/>
+<path d="M755.370782 475 L755.370782 509" fill="none" stroke="#ffffff" stroke-width="7"/>
+<path d="M755.370782 475 L755.370782 509" fill="none" stroke="#162431" stroke-width="4"/>
+<text x="913" y="499" font-size="19" font-weight="700" fill="#146693" text-anchor="end">85.46</text>
+<text x="1078" y="499" font-size="19" font-weight="700" fill="#162431" text-anchor="end">85.37</text>
+<path d="M36 526 L1080 526" fill="none" stroke="#becddd" stroke-width="1"/>
+<text x="38" y="558" font-size="16" font-weight="400" fill="#304d67" text-anchor="start">Each column uses two passes over the same 600 questions. A hit must pass its grader, show visible text</text>
+<text x="38" y="582" font-size="16" font-weight="400" fill="#304d67" text-anchor="start">by 2 seconds and finish by 10 seconds. All requests count toward time. The main comparison uses a</text>
+<text x="38" y="606" font-size="16" font-weight="400" fill="#304d67" text-anchor="start">1,024-token reasoning budget for IQ2_S only. The separate equal-budget study repeats all six launches twice.</text>
+</g></svg>

@@ -1,0 +1,12 @@
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+index 28d8b9e..b0c29ef 100644
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -1532,6 +1532,7 @@ void usage() {
+                  "  --embd-gguf PATH     the token embedding from this GGUF instead of --native's (tools/embd_bf16_pack.py:\n"
+                  "                       BF16 as the checkpoint ships it; mapped host memory, no VRAM)\n"
+                  "  --native-dense-gguf PATH native GDN/QSA/shared projections; repeat for each source model shard\n"
++                 "                       STRATA_NATIVE_DENSE_ARENA=1 pools these GPU weights at startup (default 0: separate allocations).\n"
+                  "  --expert-cache-cpu-order  experimental GPU expert reduction matching CPU order\n"
+                  "  --max-new N          tokens to generate (default 16)\n"
+                  "  --max-context N      KV/state capacity (default 4096)\n"

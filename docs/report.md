@@ -1,6 +1,59 @@
 # How much of a speedup reaches the user?
 
-**One RTX 4080 SUPER · Qwen4-35B-A3B · December 17, 2026**
+**One RTX 4080 SUPER · Qwen4-35B-A3B · December 17–18, 2026**
+
+## Current results on Strata 0.2.34
+
+**Goodput** counts answers that passed the grader, showed visible text within 2 seconds and finished within 10 seconds, divided by the active minutes spent on **all** requests. Wrong, late and empty replies all cost time. One local client kept one serving slot busy. Loading, warmup, scoring and idle gaps are excluded.
+
+We ran the port, packaged Speed and Compact v3, then repeated them in reverse order. Each setup saw the [same 600 reserved questions](../evaluation/selection.csv) twice. The set includes 200 GSM8K math problems, 200 CRUXEval Python output predictions, 100 IFEval instruction checks and 100 inventory lookups. These are the original held-out cases replayed for consistency. There are 600 distinct questions.
+
+<!-- current:start -->
+
+| Strata 0.2.34 | Correct / 1,200 | Correct on time | Goodput / min | Median / p95 ms | Decode tok/s | GPU J/correct |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact v3 | 1,074 (89.50%) | 1,010 | **34.65** | 644 / 5,516 | 159.65 | 342 |
+| Speed · packaged | 1,053 (87.75%) | 1,039 | **84.16** | 283 / 2,277 | 374.54 | 188 |
+| Speed · custom | 1,052 (87.67%) | 1,036 | **85.31** | 276 / 2,413 | 376.73 | 188 |
+
+<!-- current:end -->
+
+Packaged Speed got **21 fewer answers right overall**, yet delivered **29 more correct answers within both deadlines**. It completed all 1,200 requests in **12 minutes 21 seconds** of active time versus **29 minutes 9 seconds** for Compact v3. GPU energy is an estimate from board samples and excludes CPU and host memory.
+
+The paired 95% interval for the packaged profile’s **2.43×** rate was **2.22–2.67×**. The observed accuracy change was −1.75 percentage points [−4.08, +0.58]. The custom port reached **2.46×** relative to Compact and **1.014×** [0.975, 1.054] relative to packaged Speed. The interval for the latter includes a tie. These intervals reflect the prompt mix on this machine.
+
+### Where the time went
+
+<!-- breakdown:start -->
+
+| Setup | Input tokens | Generated tokens | Read s | Decode s | Active s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact v3 | 808,694 | 224,900 | 337.60 | 1,408.71 | 1,749.14 |
+| Speed · packaged | 808,694 | 203,887 | 193.24 | 544.36 | 740.70 |
+| Speed · custom | 808,694 | 201,180 | 192.34 | 534.02 | 728.66 |
+
+<!-- breakdown:end -->
+
+The engine spent about **864 fewer seconds generating** and **144 fewer seconds reading** on packaged Speed. Timing comes from the [individual requests](../results/repeat/requests.csv). Engine counters and the client clock cover slightly different intervals. Counts include reasoning tokens. Speed used low effort, the same concise prompt as Compact and a separate 1,024-token reasoning budget.
+
+## Compact v2, Compact v3 and the port
+
+Compact v2 and v3 are different model files. Strata 0.2.29, 0.2.33 and 0.2.34 are software releases. Both generations of Speed use IQ2_S weights. We compared the old and new setups on 0.2.29 and 0.2.33 in a separate series, then repeated the series with the same reasoning budget for everyone.
+
+![Rates on Strata 0.2.29 and 0.2.33 in both launch orders with main and equal reasoning budgets.](figures/versions.svg)
+
+- **Stock improved.** Upgrading both Compact and Strata raised goodput from 24.14 to 37.43. On 0.2.33 with equal budgets, v2 and v3 delivered 39.25 and 39.55. V3 improved accuracy from 82.58% to 88.58%.
+- **The older build held up.** It delivered 81.23 vs 85.46 for the port, and answered more Python predictions correctly. Removing one repeated long failure on both sides erased the rate gain. That question remains in the reported results.
+- **The packaged profile kept its advantage.** With equal budgets on 0.2.33, it delivered 84.51 vs 39.55 for Compact v3. The custom port delivered 85.37.
+
+The [version study](versions.md) includes all 36 launches, opposite-order results, sensitivity checks and paired comparisons. The [supplement](extended.md) covers the separate development prompts, queueing and retrieval up to 120K. Compact finished the full retrieval workload sooner with prefix reuse. Routine goodput cannot predict every workload.
+
+## Original holdout on Strata 0.2.29 and Compact v2
+
+**The remaining sections preserve the December 17 study.** Compact here means v2. Speed and Deep ran on the earlier custom build. The original **3.58×** result used one pass and a different baseline from the **2.43×** packaged comparison above.
+
+![Original holdout on 0.2.29. Compact v2 and the earlier custom Speed build delivered 21.92 and 78.45 correct, on-time answers per active minute.](figures/holdout.png)
+
 
 Speed finished the 600 held-out routine questions in **6 minutes 44 seconds of active request time**. Strata Compact took **20 minutes 53 seconds**. Speed got 35 more answers right and 70 more answers right within the deadlines. The comparison includes different model files, engine settings and reasoning limits.
 
@@ -141,7 +194,7 @@ The choice of baseline changes the conclusion. Speed beat Compact by 25 solution
 
 ## Benchmark tables
 
-These tables use [per-request measurements](../results/measurements.csv) and [engine statistics](../results/metrics.csv). Each benchmark has its own difficulty, output lengths and grader. Compare configurations **within a table**. The units below apply to every serial benchmark.
+The tables below cover **Strata 0.2.29**. See the [0.2.34 table](report.md#current-results-on-strata-0234) for the packaged Speed profile. The historical tables use [per-request measurements](../results/measurements.csv) and [engine statistics](../results/metrics.csv). Each benchmark has its own difficulty, output lengths and grader. Compare configurations **within a table**. The units below apply to every serial benchmark.
 
 - **Correct** counts all grader passes. **On time¹** counts passes that also met both deadlines.
 - **Read tok/s** divides new input tokens by engine prefill seconds. **Decode tok/s** divides all generated tokens, including reasoning, by engine generation seconds.
@@ -307,8 +360,23 @@ The lower sweep stopped after 2,298 completed requests. We retained only the com
 
 The 64-prompt prefill check changed the kernel used for eligible small expert groups. Reading 60,848 tokens sped up about 2.9% across the two enabled visits relative to the single off visit. The model generated 16,622, 24,741 and 27,494 tokens in A1, B1 and B2. The resulting end-to-end times were 53.22, 68.56 and 73.72 seconds. With different output lengths and no final reversed control, that small prefill win was insufficient to enable the switch by default.
 
+## How much did the CUDA kernel change help?
+
+In a separate December 16 experiment, we changed the grouped expert kernel on the same RTX 4080 SUPER. Both versions reused weights across up to four tokens, with the same IQ2_S files, adaptive DFlash2, RAM-resident PLE table and 10,240 expert slots. Only the gate/up kernel changed from variant 6 to 19. Both used down projection 9, hence the names 609 and 1909.
+
+[Variant 19](../runtime/kernels/group.cu) stages aligned Q8_1 activations in 16-byte loads and falls back to the scalar path for unaligned inputs. Its CUDA launch bounds target two 512-thread blocks per streaming multiprocessor. The compiler reported 56–64 registers per thread and no spills across the six optimized formats.
+
+| Separate kernel test | 609 decode tok/s | 1909 decode tok/s | Paired change in tok/s (95% interval) |
+|---|---:|---:|---:|
+| Concise, 64 turns per pass | 467.27 | 473.24 | +5.97 (+2.54 to +9.00) |
+| Same output hashes, 55 of those turns | 460.00 | 465.68 | +5.69 (+2.99 to +8.32) |
+| Tool use, 3 problems | 316.44 | 310.38 | −6.06 (−8.94 to −2.46) |
+| Fixed lengths, 80 requests | 329.76 | 330.53 | +0.77 (−2.64 to +4.03) |
+
+The warm service ran each concise prompt and effort combination twice per kernel in balanced blocks. The bootstrap kept repeated visits and efforts together by prompt ID. On the identical-output subset, selected after the run, client time fell **0.95%**. The tool sample was small and the fixed-length interval includes zero. These [kernel measurements](../results/repeat/kernel.csv) isolate one incremental optimization. The full serving comparison also changes other parts of the system.
+
 ## Scope
 
-The main study contains 11,504 request observations including 576 under load. The 4,880 earlier budget and prefill observations are separate. Repeated visits, subsets and secondary grades are not independent questions. These are local results from one GPU. Speed went first on holdout. A launch-order effect or hardware drift could contribute. A reversed-order repeat would directly test this. No full long-context sweep or repository-repair evaluation was completed. There is no overall intelligence score or official leaderboard claim.
+The original study contains 11,504 request observations including 576 under load. The 4,880 earlier budget and prefill observations are separate. Repeated visits, subsets and secondary grades are dependent. Speed went first on the original holdout. The [later study](versions.md) reversed launch order and benchmarked the rebuilt code. The [retrieval checks](extended.md) cover two synthetic tasks. These are local measurements on one GPU, with no general claim about repository repair or leaderboard performance.
 
 [Methods and settings](methods.md) · [Verify the measurements](../results/README.md) · [Replay the holdout](../evaluation/README.md) · [Home](../README.md)

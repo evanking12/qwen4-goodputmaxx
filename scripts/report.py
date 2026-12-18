@@ -20,6 +20,30 @@ def table(head, rows):
     return "\n".join([line(head), line(["---"]+["---:"]*(len(head)-1)), *map(line,rows)])
 
 
+def current_tables():
+    """Pool both launch orders and show how prefill and decode contributed."""
+    requests = read("repeat/requests.csv")
+    launches = {r["visit"]: r for r in read("repeat/launches.csv")}
+    metrics, breakdown = [], []
+    for arm, name in (("A", "Compact v3"), ("B", "Speed · packaged"), ("P", "Speed · custom")):
+        visits = ("7" + arm, "8" + arm)
+        rows = [r for r in requests if r["visit"] in visits]
+        assert len(rows) == 1200
+        def total(field):
+            return sum(float(r[field]) for r in rows)
+        passed, timely = int(total("passed")), int(total("timely"))
+        energy = sum(float(launches[v]["gpu_j"]) for v in visits)
+        median, p95, *_ = tails(float(r["ms"]) for r in rows)
+        metrics.append([name, f"{passed:,} ({passed/len(rows):.2%})", f"{timely:,}",
+                        f"**{60000*timely/total('ms'):.2f}**", f"{median:.0f} / {p95:,.0f}",
+                        f"{1000*total('generated')/total('decode_ms'):.2f}", f"{energy/passed:.0f}"])
+        breakdown.append([name, f"{total('input'):,.0f}", f"{total('generated'):,.0f}",
+                          *[f"{total(k)/1000:,.2f}" for k in ("prefill_ms", "decode_ms", "ms")]])
+    return (table(["Strata 0.2.34", "Correct / 1,200", "Correct on time", "Goodput / min",
+                   "Median / p95 ms", "Decode tok/s", "GPU J/correct"], metrics),
+            table(["Setup", "Input tokens", "Generated tokens", "Read s", "Decode s", "Active s"], breakdown))
+
+
 def benchmarks():
     records = serial_groups()
     stats = {(r["phase"],r["group"],r["arm"]):r for r in read("metrics.csv")}
@@ -107,7 +131,9 @@ def embed(text, key, body):
 def generate():
     report_file,readme = ROOT/"docs/report.md", ROOT/"README.md"
     report = report_file.read_text()
-    for key,value in (("tables","\n\n".join(benchmarks())),
+    current, breakdown = current_tables()
+    for key,value in (("current",current), ("breakdown",breakdown),
+                      ("tables","\n\n".join(benchmarks())),
                       ("sweeps","\n\n".join(budgets())), ("load",load())):
         report = embed(report,key,value)
     inline = report.split("\n",1)[1]

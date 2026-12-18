@@ -37,5 +37,15 @@
   "terminal_build": "0.1.78",
   "terminal_frontend_sha256": "59957782fcaaa1b49dcb9695017313638b5e468201e872f574a33b9a00ea6ac5",
   "packaged_engine_component": "0.1.77",
-  "strata_cli": "0.2.29"
+  "strata_cli": "0.2.29",
+  "current_build": {
+    "strata_base": "4f07a6b1821ddb9f367ed113d68341d7761b1ceb",
+    "engine_patch_sha256": "c14dd471809259e34442e80cabeffb154dfa730d6aa55fe38f219714dd9bf65a",
+    "scheduler_patch_sha256": "c857934f01d7270ff43f9758434852d751bd5f09be2dcca79b2ed0fbf2502ebc"
+  },
+  "additional_build": {
+    "strata_base": "eb6613fa60b2cf8ce565bd240950988ff67baf22",
+    "engine_patch_sha256": "0c838b04c9f97934e32bfb59fa12790d9510b96495d1464e30e93d1e5d64822e",
+    "scheduler_patch_sha256": "c857934f01d7270ff43f9758434852d751bd5f09be2dcca79b2ed0fbf2502ebc"
+  }
 }

@@ -41,14 +41,21 @@ def command():
 
 def compile_kernels(types, *, dual=False):
     source = (SRC / "iq_kernels.cu").read_bytes()
-    assert (
-        hashlib.sha256(source).hexdigest()
-        == "59dc0819c0aa9e5c67c88e6b31fd54451dd643e0c8cf589621d801529f153512"
-    )
-    lines = source.decode().splitlines(keepends=True)
+    if hashlib.sha256(source).hexdigest() not in {
+        "288aa34c782f23c89a8340a9bae2ed5f325ef1523e6e7ee8aa38c3fdf9b2643d",  # 0.2.33
+        "f357c9a518abedf574bfc87cf22fbfa39708ce129dae59dda034df2064723550",  # 0.2.34
+    }:
+        raise ValueError("Unexpected IQ kernel source")
+    code = source.decode()
+    # The conditional includes and dispatch code moved in 0.2.34. Keep the
+    # exact IQ2_S definitions and the independent codebook staging helpers.
+    definitions = code[:code.index("template<> inline constexpr bool kSplit<20>")]
+    start = code.index("__device__ __forceinline__ void stage_iq3xxs_masks(")
+    stop = code.index("// mmvq_kernel with the columns taken", start)
+    staging = code[start:stop].rstrip() + "\n"
     # stage_iq_grid and the activation copy are independent. One barrier after both is sufficient.
     (DIR / "iq.cuh").write_text(
-        "".join(lines[:1391] + lines[2142:2235]).replace("iq_sync_lds();", "")
+        (definitions + staging).replace("iq_sync_lds();", "")
         + "\n} }\n"
     )
     base = command()

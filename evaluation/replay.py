@@ -17,7 +17,11 @@ PREP = HERE / ".data"
 SEED = 20261210
 BASE = "http://127.0.0.1:8080"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-MODELS = {"compact": "qwen4-35b-a3b-compact", "daily": "qwen4-35b-a3b-gsq-rco-iq2_s"}
+MODELS = {
+    "compact": "qwen4-35b-a3b-compact",
+    "compact-budget": "qwen4-35b-a3b-compact",
+    "daily": "qwen4-35b-a3b-gsq-rco-iq2_s",
+}
 SUFFIX = "\nKeep your private reasoning as short as possible. Follow the original answer instructions exactly."
 
 
@@ -126,7 +130,7 @@ def make_request(c, arm):
     req = dict(model=MODELS[arm], messages=[{"role":"user","content":c["prompt"]+SUFFIX}],
                temperature=0, seed=SEED, max_tokens=8192, stream=True,
                stream_options={"include_usage":True}, reasoning_effort="low")
-    if arm == "daily":
+    if arm in ("daily", "compact-budget"):
         req["reasoning_budget_tokens"] = 1024
     return req
 
@@ -187,11 +191,35 @@ def score(case, row, lib):
                          and row["ttft_ms"] <= 2000 and row["elapsed_ms"] <= 10000)
 
 
+def check_launch(arm, engine, expected_version=None):
+    """Check the running component before warmup, including automatic Compact placement."""
+    if expected_version is not None:
+        require(engine.get("version") == expected_version,
+                f"Expected engine {expected_version}, got {engine.get('version')}")
+    if arm == "compact-budget":
+        arm = "compact"
+    slots = engine.get("expert_slots_primary", engine.get("vram_experts"))
+    require(engine["max_context"] == 131072, "check context")
+    require(engine["drafting"] == ("mtp" if arm == "compact" else "dflash2"), "check drafter")
+    if arm == "compact" and engine.get("version") in ("0.1.83", "0.1.84"):
+        require(isinstance(slots, int) and 0 < slots <= 10240, "check automatic Compact placement")
+    else:
+        require(slots == 10240, "check startup expert placement")
+    if arm == "daily":
+        require(engine.get("mtp_max") == 6 and engine.get("kv") == "int8" and
+                engine.get("pool_workers") == 2 and engine.get("prefill_cap") == 2048,
+                "expected the matched DFlash2 configuration")
+    return slots
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arm", choices=MODELS)
+    parser.add_argument("--expect-version", help="Require this engine version before sending requests")
     parser.add_argument("--out", type=Path, help="New local JSONL file for saved answers and timings")
     opts = parser.parse_args()
+    if opts.expect_version and not opts.arm:
+        parser.error("--expect-version requires a live replay")
     if bool(opts.arm) != bool(opts.out):
         parser.error("Supply both --arm and --out, or neither to check prompts only")
     data = cases()
@@ -206,9 +234,8 @@ def main():
     require(state["concurrency"]["serving"] == 1, "use a single serving slot")
     with HTTP.open(BASE + "/metrics", timeout=10) as resp:
         engine = json.load(resp)["engine"]
-    require(engine["max_context"] == 131072 and engine.get("expert_slots_primary",engine.get("vram_experts")) == 10240,
-            "check context and startup expert placement")
-    require(engine["drafting"] == ("mtp" if opts.arm == "compact" else "dflash2"), "check drafter")
+    slots = check_launch(opts.arm, engine, opts.expect_version)
+    print("Engine", engine["version"], "with", slots, "initial GPU expert slots.")
     warm = request({"prompt":"Reply only with OK."}, opts.arm)
     require("error" not in warm, "warmup failed")
     opts.out.parent.mkdir(parents=True,exist_ok=True)

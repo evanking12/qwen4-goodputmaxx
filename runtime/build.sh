@@ -5,17 +5,24 @@ export BUILD_JOBS="${BUILD_JOBS:-2}"
 export Q_MOE_BUILD="$PWD/.build/experts"
 source_dir="$PWD/.build/base/source"
 obj="$PWD/.build/base/legacy-build/obj"
-pin=$(cat engine.revision)
+# Match the private terminal API used by this checkout. Never reuse an
+# existing build directory for a different upstream revision.
+case "$(cat "$HOME/.local/share/strata/terminal/current/VERSION")" in
+    0.1.83) base=engine ;;
+    0.1.84) base=engine-0.2.34 ;;
+    *) echo "Expected Strata 0.2.33 or 0.2.34." >&2; exit 1 ;;
+esac
+pin=$(cat "$base.revision")
 if [[ ! -d "$source_dir/.git" ]]; then
     git init -q "$source_dir"
     git -C "$source_dir" fetch --depth=1 https://github.com/Niko1221/Strata.git "$pin"
     git -C "$source_dir" checkout --detach "$pin"
 fi
-[[ $(git -C "$source_dir" rev-parse HEAD) == "$pin" ]] || { echo 'Unexpected Strata revision' >&2; exit 1; }
+[[ $(git -C "$source_dir" rev-parse HEAD) == "$pin" ]] || { echo 'Strata revision mismatch. Build in a fresh checkout.' >&2; exit 1; }
 if git -C "$source_dir" diff --quiet HEAD -- engine; then
-    git -C "$source_dir" apply "$PWD/engine.patch"
+    git -C "$source_dir" apply "$PWD/$base.patch"
 fi
-git -C "$source_dir" -c core.abbrev=7 diff --no-ext-diff --no-color HEAD --binary -- engine | cmp - engine.patch
+git -C "$source_dir" -c core.abbrev=7 diff --no-ext-diff --no-color HEAD --binary -- engine | cmp - "$base.patch"
 cmake -S "$source_dir/engine" -B "$obj" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_NATIVE_EXPERTS=ON \
     -DSTRATA_PORTABLE=ON -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_GEOMETRY=q4_lite \

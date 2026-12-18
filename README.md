@@ -1,20 +1,69 @@
 # qwen4-goodputmaxx
 
-Run **Qwen4-35B-A3B on one 16 GB RTX 4080 SUPER** with a tuned [Strata](https://github.com/Niko1221/Strata) CUDA engine and two clickable OpenCode profiles. The goal is to get more correct answers back while they are still useful. The repository includes the runtime changes, a reproducible evaluation and the measurements behind the defaults.
+Run **Qwen4-35B-A3B on one 16 GB RTX 4080 SUPER** with [Strata](https://github.com/Niko1221/Strata) and two clickable OpenCode profiles. **No local CUDA build required.** Use the packaged engine for both terminal chat and OpenCode.
 
-**Speed delivered 78.45 correct, on-time answers per active minute vs 21.92 for Strata Compact** on 600 held-out routine prompts. That is **3.58× goodput**. Accuracy rose from 504/600 to 539/600. Both sides used low reasoning and the same concise instruction. Model files and serving settings changed together.
+**Speed delivered 2.43× as many correct, on-time answers per active minute as Compact v3** on Strata 0.2.34. Median completion fell from **644 to 283 ms**. Compact got more answers right overall, **89.50% vs 87.75%**. We ran the same 600 routine prompts twice in opposite launch orders.
 
-[Choose a profile](#choose-a-profile) · [Optimizations](#what-changed-in-the-engine) · [Run it](#run-it) · [Full report](#full-benchmark-report) · [Benchmark tables](#benchmark-tables) · [Raw data](results/README.md)
+[Run it](#run-it) · [Why it’s faster](#what-changed-in-the-engine) · [Choose a profile](#choose-a-profile) · [Full report](#full-benchmark-report) · [Version comparison](docs/versions.md) · [Benchmark tables](#benchmark-tables) · [Raw data](results/README.md)
 
-![Compact vs Speed on the same 600 held-out prompts. Correct on-time answers rose from 458 to 528 and engine decode rose from 170 to 367 tokens per second.](docs/figures/holdout.png)
+![On the packaged Strata 0.2.34 engine, Speed reached 84.16 correct, on-time answers per active minute versus 34.65 for Compact v3. Decode rose from 160 to 375 tokens per second.](docs/figures/packaged.png)
 
-**Goodput** counts answers that passed the grader *and* met both deadlines, divided by the time spent on every request. For routine work, the first visible text had to arrive within 2 seconds and the answer had to finish within 10 seconds. A wrong answer still consumes time. Engine decode rose **2.15×**. The rest of the goodput gain also reflects shorter responses and more passes within the deadlines.
+## Run it
 
-**What was held out?** We set aside 200 GSM8K math questions, 200 CRUXEval Python output predictions, 100 IFEval instruction checks and 100 generated inventory lookups before validation. None of those prompts or IDs appeared in the 600-question development set. They test new examples from the same task families. Only Compact and Speed ran on this [reserved set](evaluation/selection.csv).
+**New to Strata or using Compact?** Follow the [first-time setup](docs/run.md#prepare-the-files) to install Strata and prepare the IQ2_S model and DFlash2 drafter. The weights are separate downloads. We tested Linux x86-64, 16 GB VRAM, 32 GB RAM, a systemd user session and Python 3.11+.
+
+**Already have Strata 0.2.34 or 0.2.33 and the IQ2_S pack?** Clone, check the files and start chatting. The setup command below downloads the **11.5 GB IQ4_NL side table** only if missing. Omit `--fetch-ple` for an offline check.
+
+```sh
+git clone https://github.com/evanking12/qwen4-goodputmaxx.git
+cd qwen4-goodputmaxx
+./runtime/qwen setup --fetch-ple
+./runtime/qwen chat
+```
+
+Next time, just run `./runtime/qwen chat`. Chat and [OpenCode](docs/run.md#optional-opencode-controls) use the running service or start the packaged profile. The model stays loaded between sessions. Use `./runtime/qwen stop` to free the GPU.
+
+| Command | What it does |
+|---|---|
+| `./runtime/qwen stock` | Start the IQ2_S profile on Strata’s packaged engine at `127.0.0.1:8080`. |
+| `./runtime/qwen ask "Explain a Python generator."` | Send one Speed request to the running service. |
+| `./runtime/qwen chat --reasoning-budget 3072` | Start a Deep chat for harder work. |
+| `./runtime/qwen opencode` | Open [OpenCode with Speed and Deep](docs/run.md#optional-opencode-controls) after the one-time integration setup. |
+| `./runtime/qwen vram` | Check live GPU placement and memory use. |
+
+Want to try the custom kernels? Follow the [optional build guide](docs/run.md#optional-custom-build), then use `./runtime/qwen start`. The custom port reached **85.31** correct, on-time answers/min compared with **84.16** on the packaged profile. The small lead is uncertain.
+
+## What changed in the engine
+
+**The headline comparison uses the same packaged Strata executable on both sides.** The profile changes which weights are loaded, how they fit in memory, how tokens are generated and when reasoning wraps up. It uses existing Qwen weights without retraining.
+
+| What changed | Why it matters on a 16 GB card |
+|---|---|
+| [IQ2_S weights and GPU placement](runtime/local/full_gpu.py) | Qwen selects groups of weights called experts for each token. Speed started with all **10,240** expert slots on the GPU. Compact v3 started with about **7,500**. Keeping more weights on the card reduces the need to move them during generation. |
+| [Memory for long conversations](runtime/local/expert_order.py) | An INT8 key/value cache borrows expert slots as context grows. The launcher restores experts in layer order as space returns. The [IQ4_NL embedding table](runtime/local/ple.py) stays in host RAM. |
+| [DFlash2 drafting](docs/port.md) | A small model proposes several tokens for Qwen to check together. Speed uses a six-position verification window. Compact used its own MTP drafter. |
+| [Prompt processing](runtime/local/full_gpu.py) | Speed reads the input in 2,048-token chunks, uses two host workers and disables vision for text requests. Both runs processed **808,694 input tokens** with zero reported prefix reuse. |
+| [Reasoning budget](runtime/local/ask.py) | Both received the same low effort and concise instruction. Speed also asked Qwen to wrap up reasoning after 1,024 tokens. This limits the time a difficult request can hold up later work. |
+
+**Where did the 1,008 seconds go?** Generating replies took 544 seconds with Speed vs 1,409 with Compact v3. Speed decoded **2.35×** as many tokens per second and generated **9.3% fewer tokens**. Reading the prompts took 193 vs 338 seconds. The [time breakdown](#where-the-time-went) shows the measurements behind those totals.
+
+**Does the budget explain the gain?** With the same 1,024-token budget on both sides in a separate Strata 0.2.33 comparison, packaged Speed still delivered **2.14×** Compact v3’s rate. The tests measure the combined effect of the profile. They cannot assign a separate speedup to each setting.
+
+### What the optional build adds
+
+| Custom change | Evidence |
+|---|---|
+| [Adaptive DFlash2](runtime/adaptive/engine/feedback.hpp) | The controller uses recent time per committed token and estimated acceptance to decide how many guesses to verify. |
+| [Grouped expert kernels 1909](runtime/kernels/group.cu) | A [separate kernel comparison](#how-much-did-the-cuda-kernel-change-help) improved concise decoding from 467.27 to 473.24 tok/s over 609. Its small tool subset got slower. |
+| [Schema drafting](runtime/local/tool_server.py) and [scheduler](runtime/scheduler/policy.cpp) | The scheduler proposes predictable tool names and field syntax. An earlier [32-call check](results/tool_latency.csv) reduced mean time to a complete call from 419 to 351 ms. Tool selection errors remained in BFCL. |
+
+[What we ported](docs/port.md) · [Matched packaged vs custom results](docs/versions.md) · [Installation and troubleshooting](docs/run.md)
 
 ## Choose a profile
 
 Click **Speed 1,024** or **Deep 3,072** below the OpenCode prompt. The filled circle marks the active profile. Switch before sending a message or between turns. Both use the same loaded model.
+
+We chose the budgets in the **original Strata 0.2.29 study**. The programming and math scores below come from that earlier custom build. The newer version study checked routine performance with Speed.
 
 | Profile | Best use | Why we chose it |
 |---|---|---|
@@ -39,57 +88,29 @@ On the 64-prompt low-effort screen, adding just the concise line cut reasoning t
 
 ### Exact model and configuration names
 
-The letters are the `arm` values in the CSVs. **Compact** is a Strata distribution. **Speed** and **Deep** are request settings on the tuned distribution. The profile uses existing Qwen weights without retraining them.
+This key applies to the **original 0.2.29 study**. The [new version study has its own key](results/repeat/README.md). **Compact** is a Strata distribution. **Speed** and **Deep** are request settings on the tuned distribution. The profile uses existing Qwen weights without retraining them.
 
 | Arm | Name in the results | Exact model or OpenCode selection | Serving configuration |
 |---|---|---|---|
-| A | Strata Compact | `qwen4-35b-a3b-compact` | Packaged `Qwen4-35B-A3B-Compact.strata`, PLE Q4, vision loaded, MTP 2, 512-token prefill |
+| A | Strata Compact v2 | `qwen4-35b-a3b-compact` | Packaged `Qwen4-35B-A3B-Compact.strata`, PLE Q4, vision loaded, MTP 2, 512-token prefill |
 | B | Packaged IQ2_S | `qwen4-35b-a3b-gsq-rco-iq2_s` | Packaged native engine with the same model files as C–E, automatic expert placement, MTP 3, 4,096-token prefill |
 | C | Tuned uncapped | `qwen4-35b-a3b-gsq-rco-iq2_s` | Custom CUDA engine, adaptive DFlash2 up to 6, 2,048-token prefill, no separate budget |
 | D | Speed 1,024 | `strata/qwen4-35b-a3b-gsq-rco-iq2_s#speed` | C with `reasoning_budget_tokens=1024` |
 | E | Deep 3,072 | `strata/qwen4-35b-a3b-gsq-rco-iq2_s#deep` | C with `reasoning_budget_tokens=3072` |
 
-A–C still have the 8,192-token overall limit. A and B use packaged engine component `0.1.77`. All tuned requests use the API model ID in C. The `#speed` and `#deep` suffixes are OpenCode selections. B–E use the ISTA-DASLab GSQ-RCO-IQ2_S trunk and the Unsloth IQ4_NL side table. See the [exact filenames, revisions and setup](docs/run.md) and [engine hashes](results/sources.json).
+A–C still have the 8,192-token overall limit. A and B use packaged engine component `0.1.77`. All tuned requests use the API model ID in C. The `#speed` and `#deep` suffixes are OpenCode selections. B–E use the ISTA-DASLab GSQ-RCO-IQ2_S trunk and the Unsloth IQ4_NL side table. See the [historical setup](https://github.com/evanking12/qwen4-goodputmaxx/blob/4ea50459b000866320dd42a48e670a5ae9a09160/docs/run.md) and [engine hashes](results/sources.json).
 
-## What changed in the engine
+## Check the numbers
 
-Qwen4 is a mixture-of-experts model. Each token uses a selection of small networks called experts. Keeping them on the GPU avoids moving weights into place during generation. On a 16 GB card, the same memory also has to hold cached context and temporary workspaces.
-
-| Decision | What it does and why |
-|---|---|
-| [Expert placement and elastic INT8 KV](runtime/local/full_gpu.py) | The compact weight format lets all 10,240 experts start on GPU 0. Long inputs borrow slots for the key/value cache. [Layer-ordered refill](runtime/local/expert_order.py) restores experts as memory becomes available. Prefix reuse avoids reprocessing shared history. |
-| [Dense allocation and prefill](runtime/engine.patch) | One aligned allocation reduces memory overhead. The 2,048-token chunks, wide weight unpacking and split attention on eligible INT8 calls target prompt reading and decoding. The optional few-row quantized prefill path stays off because the small test showed faster reading but inconsistent end-to-end time. |
-| [PLE table in host RAM](runtime/local/ple.py) | Preload Qwen’s n-gram embedding table and check residency after loading experts. This trades host memory and startup time for fewer storage stalls during a session. Host expert weights remain file-backed. |
-| [Adaptive DFlash2](runtime/adaptive/engine/feedback.hpp) | A smaller model proposes up to five tokens alongside one target row. Qwen verifies them. The controller uses recent time per committed token and estimated acceptance to avoid paying to check unlikely guesses. The base confidence gate is 0.35 and the lookup window is eight. |
-| [Grouped expert kernels 1909](runtime/kernels/group.cu) | Gate/up variant 19 stages aligned activation data in 16-byte chunks. Down variant 9 reuses work across routed rows. A separate [concise replay](results/kernel_comparison.csv) improved decode from 467.27 to 473.24 tokens/s over 609, with a regression on its small tool subset. |
-| [Tool schema drafting](runtime/local/tool_server.py) and [scheduler](runtime/scheduler/policy.cpp) | Suggest predictable tool names and required field syntax, then let Qwen verify the suggestions and choose values. The calibrated lookahead setting is 0.75. A [synthetic 32-call check](results/tool_latency.csv) reduced mean time to a complete call from 419 to 351 ms. BFCL still exposed selection errors. |
-
-These changes interact. The A → D comparison measures a complete setup. B → C holds model files fixed but changes several runtime decisions. **C → D isolates the 1,024 budget.** The earlier kernel and tool checks used separate workloads and cannot be added to the 3.58× result.
-
-## Run it
-
-**Check the numbers on any machine** with Python 3.11+ and Git. No GPU or model download is needed.
+Run these offline with Python 3.11+ from the repository root. No GPU, weights or third-party packages are needed.
 
 ```sh
-git clone https://github.com/evanking12/qwen4-goodputmaxx.git
-cd qwen4-goodputmaxx
+python3 results/repeat/verify.py
+python3 results/extended/verify.py
 python3 results/verify.py
 ```
 
-**Try the engine** with the [Linux build and OpenCode guide](docs/run.md). This experimental source release targets CUDA SM 8.9 with 16 GB VRAM and 32 GB host RAM. It requires a compatible Strata terminal and separately downloaded weights. The rebuild passed compilation and scheduler checks. The reported measurements use the original deployed binary, whose hash differs from the rebuild.
-
-After setup, use the CLI to select one of the same profiles.
-
-```sh
-./runtime/qwen start
-./runtime/qwen vram
-./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --reasoning-budget 1024
-./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --reasoning-budget 3072
-./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --no-reasoning-budget
-./runtime/qwen stop
-```
-
-Use one chat command at a time. For a direct API client, send the effort, concise line and budget yourself. The [holdout replay](evaluation/README.md) rebuilds the 600 prompts, checks their hashes and scores each arm locally. [Sources and notices](THIRD_PARTY.md) credit the upstream projects.
+The [CSV guide](results/README.md) covers 21,600 version-study responses, 5,296 supplemental observations and 11,504 original observations. Many prompts repeat across settings. The [replay guide](evaluation/README.md) rebuilds the 600 routine prompts from pinned sources. [Sources and notices](THIRD_PARTY.md) credit the upstream projects.
 
 ---
 
@@ -97,7 +118,56 @@ Use one chat command at a time. For a direct API client, send the effort, concis
 
 <!-- report:start -->
 
-**One RTX 4080 SUPER · Qwen4-35B-A3B · December 17, 2026**
+**One RTX 4080 SUPER · Qwen4-35B-A3B · December 17–18, 2026**
+
+### Current results on Strata 0.2.34
+
+**Goodput** counts answers that passed the grader, showed visible text within 2 seconds and finished within 10 seconds, divided by the active minutes spent on **all** requests. Wrong, late and empty replies all cost time. One local client kept one serving slot busy. Loading, warmup, scoring and idle gaps are excluded.
+
+We ran the port, packaged Speed and Compact v3, then repeated them in reverse order. Each setup saw the [same 600 reserved questions](evaluation/selection.csv) twice. The set includes 200 GSM8K math problems, 200 CRUXEval Python output predictions, 100 IFEval instruction checks and 100 inventory lookups. These are the original held-out cases replayed for consistency. There are 600 distinct questions.
+
+
+| Strata 0.2.34 | Correct / 1,200 | Correct on time | Goodput / min | Median / p95 ms | Decode tok/s | GPU J/correct |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact v3 | 1,074 (89.50%) | 1,010 | **34.65** | 644 / 5,516 | 159.65 | 342 |
+| Speed · packaged | 1,053 (87.75%) | 1,039 | **84.16** | 283 / 2,277 | 374.54 | 188 |
+| Speed · custom | 1,052 (87.67%) | 1,036 | **85.31** | 276 / 2,413 | 376.73 | 188 |
+
+
+Packaged Speed got **21 fewer answers right overall**, yet delivered **29 more correct answers within both deadlines**. It completed all 1,200 requests in **12 minutes 21 seconds** of active time versus **29 minutes 9 seconds** for Compact v3. GPU energy is an estimate from board samples and excludes CPU and host memory.
+
+The paired 95% interval for the packaged profile’s **2.43×** rate was **2.22–2.67×**. The observed accuracy change was −1.75 percentage points [−4.08, +0.58]. The custom port reached **2.46×** relative to Compact and **1.014×** [0.975, 1.054] relative to packaged Speed. The interval for the latter includes a tie. These intervals reflect the prompt mix on this machine.
+
+#### Where the time went
+
+
+| Setup | Input tokens | Generated tokens | Read s | Decode s | Active s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact v3 | 808,694 | 224,900 | 337.60 | 1,408.71 | 1,749.14 |
+| Speed · packaged | 808,694 | 203,887 | 193.24 | 544.36 | 740.70 |
+| Speed · custom | 808,694 | 201,180 | 192.34 | 534.02 | 728.66 |
+
+
+The engine spent about **864 fewer seconds generating** and **144 fewer seconds reading** on packaged Speed. Timing comes from the [individual requests](results/repeat/requests.csv). Engine counters and the client clock cover slightly different intervals. Counts include reasoning tokens. Speed used low effort, the same concise prompt as Compact and a separate 1,024-token reasoning budget.
+
+### Compact v2, Compact v3 and the port
+
+Compact v2 and v3 are different model files. Strata 0.2.29, 0.2.33 and 0.2.34 are software releases. Both generations of Speed use IQ2_S weights. We compared the old and new setups on 0.2.29 and 0.2.33 in a separate series, then repeated the series with the same reasoning budget for everyone.
+
+![Rates on Strata 0.2.29 and 0.2.33 in both launch orders with main and equal reasoning budgets.](docs/figures/versions.svg)
+
+- **Stock improved.** Upgrading both Compact and Strata raised goodput from 24.14 to 37.43. On 0.2.33 with equal budgets, v2 and v3 delivered 39.25 and 39.55. V3 improved accuracy from 82.58% to 88.58%.
+- **The older build held up.** It delivered 81.23 vs 85.46 for the port, and answered more Python predictions correctly. Removing one repeated long failure on both sides erased the rate gain. That question remains in the reported results.
+- **The packaged profile kept its advantage.** With equal budgets on 0.2.33, it delivered 84.51 vs 39.55 for Compact v3. The custom port delivered 85.37.
+
+The [version study](docs/versions.md) includes all 36 launches, opposite-order results, sensitivity checks and paired comparisons. The [supplement](docs/extended.md) covers the separate development prompts, queueing and retrieval up to 120K. Compact finished the full retrieval workload sooner with prefix reuse. Routine goodput cannot predict every workload.
+
+### Original holdout on Strata 0.2.29 and Compact v2
+
+**The remaining sections preserve the December 17 study.** Compact here means v2. Speed and Deep ran on the earlier custom build. The original **3.58×** result used one pass and a different baseline from the **2.43×** packaged comparison above.
+
+![Original holdout on 0.2.29. Compact v2 and the earlier custom Speed build delivered 21.92 and 78.45 correct, on-time answers per active minute.](docs/figures/holdout.png)
+
 
 Speed finished the 600 held-out routine questions in **6 minutes 44 seconds of active request time**. Strata Compact took **20 minutes 53 seconds**. Speed got 35 more answers right and 70 more answers right within the deadlines. The comparison includes different model files, engine settings and reasoning limits.
 
@@ -238,7 +308,7 @@ The choice of baseline changes the conclusion. Speed beat Compact by 25 solution
 
 ### Benchmark tables
 
-These tables use [per-request measurements](results/measurements.csv) and [engine statistics](results/metrics.csv). Each benchmark has its own difficulty, output lengths and grader. Compare configurations **within a table**. The units below apply to every serial benchmark.
+The tables below cover **Strata 0.2.29**. See the [0.2.34 table](docs/report.md#current-results-on-strata-0234) for the packaged Speed profile. The historical tables use [per-request measurements](results/measurements.csv) and [engine statistics](results/metrics.csv). Each benchmark has its own difficulty, output lengths and grader. Compare configurations **within a table**. The units below apply to every serial benchmark.
 
 - **Correct** counts all grader passes. **On time¹** counts passes that also met both deadlines.
 - **Read tok/s** divides new input tokens by engine prefill seconds. **Decode tok/s** divides all generated tokens, including reasoning, by engine generation seconds.
@@ -398,9 +468,24 @@ The lower sweep stopped after 2,298 completed requests. We retained only the com
 
 The 64-prompt prefill check changed the kernel used for eligible small expert groups. Reading 60,848 tokens sped up about 2.9% across the two enabled visits relative to the single off visit. The model generated 16,622, 24,741 and 27,494 tokens in A1, B1 and B2. The resulting end-to-end times were 53.22, 68.56 and 73.72 seconds. With different output lengths and no final reversed control, that small prefill win was insufficient to enable the switch by default.
 
+### How much did the CUDA kernel change help?
+
+In a separate December 16 experiment, we changed the grouped expert kernel on the same RTX 4080 SUPER. Both versions reused weights across up to four tokens, with the same IQ2_S files, adaptive DFlash2, RAM-resident PLE table and 10,240 expert slots. Only the gate/up kernel changed from variant 6 to 19. Both used down projection 9, hence the names 609 and 1909.
+
+[Variant 19](runtime/kernels/group.cu) stages aligned Q8_1 activations in 16-byte loads and falls back to the scalar path for unaligned inputs. Its CUDA launch bounds target two 512-thread blocks per streaming multiprocessor. The compiler reported 56–64 registers per thread and no spills across the six optimized formats.
+
+| Separate kernel test | 609 decode tok/s | 1909 decode tok/s | Paired change in tok/s (95% interval) |
+|---|---:|---:|---:|
+| Concise, 64 turns per pass | 467.27 | 473.24 | +5.97 (+2.54 to +9.00) |
+| Same output hashes, 55 of those turns | 460.00 | 465.68 | +5.69 (+2.99 to +8.32) |
+| Tool use, 3 problems | 316.44 | 310.38 | −6.06 (−8.94 to −2.46) |
+| Fixed lengths, 80 requests | 329.76 | 330.53 | +0.77 (−2.64 to +4.03) |
+
+The warm service ran each concise prompt and effort combination twice per kernel in balanced blocks. The bootstrap kept repeated visits and efforts together by prompt ID. On the identical-output subset, selected after the run, client time fell **0.95%**. The tool sample was small and the fixed-length interval includes zero. These [kernel measurements](results/repeat/kernel.csv) isolate one incremental optimization. The full serving comparison also changes other parts of the system.
+
 ### Scope
 
-The main study contains 11,504 request observations including 576 under load. The 4,880 earlier budget and prefill observations are separate. Repeated visits, subsets and secondary grades are not independent questions. These are local results from one GPU. Speed went first on holdout. A launch-order effect or hardware drift could contribute. A reversed-order repeat would directly test this. No full long-context sweep or repository-repair evaluation was completed. There is no overall intelligence score or official leaderboard claim.
+The original study contains 11,504 request observations including 576 under load. The 4,880 earlier budget and prefill observations are separate. Repeated visits, subsets and secondary grades are dependent. Speed went first on the original holdout. The [later study](docs/versions.md) reversed launch order and benchmarked the rebuilt code. The [retrieval checks](docs/extended.md) cover two synthetic tasks. These are local measurements on one GPU, with no general claim about repository repair or leaderboard performance.
 
 [Methods and settings](docs/methods.md) · [Verify the measurements](results/README.md) · [Replay the holdout](evaluation/README.md) · [Home](README.md)
 

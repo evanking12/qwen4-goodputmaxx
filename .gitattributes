@@ -1,1 +1,2 @@
 runtime/*.patch whitespace=-blank-at-eol,-blank-at-eof
+runtime/scheduler/*.patch whitespace=-blank-at-eol

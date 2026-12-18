@@ -3,6 +3,7 @@ import argparse
 import ctypes as C
 import datetime
 import json
+import os
 import re
 import urllib.request
 from pathlib import Path
@@ -129,7 +130,8 @@ def show_ple(pid, flags, *, warm=False):
     mode = flags[flags.index(b"--ple-io") + 1].decode() if b"--ple-io" in flags else "auto"
     try:
         with Path(f"/proc/{pid}/smaps").open("rb") as lines:
-            size, rss, locked = ple_mapping(lines, filename)
+            # Linux smaps shows the resolved file, even for a symlinked model directory.
+            size, rss, locked = ple_mapping(lines, os.path.realpath(filename))
     except OSError:
         print(f"PLE · {mode} · residency unavailable")
         return
@@ -190,7 +192,7 @@ def show_live(prepare_parallel=None):
             base / "adaptive-609/strata": "adaptive · grouped experts 609",
             base / "adaptive/strata": "adaptive · stock expert kernels",
             base / "strata": "stock",
-        }.get(exe, "custom engine")
+        }.get(exe, "packaged" if "components/shapes/q4_lite/engine/" in str(exe) else "custom engine")
         if exe == base / "adaptive-1909-tools/strata":
             policy += " · " + tool_policy(data["pid"], require_default=prepare_parallel is not None)
         print(f"DFlash2 verification window · {policy}")

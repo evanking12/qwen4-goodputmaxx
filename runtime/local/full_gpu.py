@@ -31,9 +31,17 @@ DEFAULT_PROMPT_ENV = {
 }
 
 
+def terminal_version(terminal):
+    path = terminal / "VERSION"
+    version = path.read_text().strip() if path.is_file() else None
+    if version not in ("0.1.83", "0.1.84"):
+        raise ValueError("Expected Strata 0.2.33 or 0.2.34 (Control 0.1.83 or 0.1.84).")
+    return version
+
+
 def make_profile(dest, *, prefill=DEFAULT_PREFILL, mtp_window=DEFAULT_MTP_WINDOW, prompt_env=None,
                  mmap_experts=False, context=DEFAULT_CONTEXT, expert_budget=10240, chat_defaults=False, elastic=False,
-                 ple_io="auto"):
+                 ple_io="auto", packaged=False):
     # A benchmark can pass {} to retain the engine's own prompt defaults.
     if prompt_env is None:
         prompt_env = DEFAULT_PROMPT_ENV
@@ -71,12 +79,14 @@ def make_profile(dest, *, prefill=DEFAULT_PREFILL, mtp_window=DEFAULT_MTP_WINDOW
         args.append("--mmap-experts")
     if elastic:
         args.extend(["--conversation-cache-mib", "0", "--kv-grow"])
-    mode = os.environ.get("STRATA_DENSE_ARENA", "1")
+    mode = os.environ.get("STRATA_NATIVE_DENSE_ARENA", "1")
     if mode not in {"0", "1"}:
-        raise SystemExit("STRATA_DENSE_ARENA accepts 0 or 1.")
+        raise SystemExit("STRATA_NATIVE_DENSE_ARENA accepts 0 or 1.")
     exe = Path(__file__).resolve().parents[1] / "bin/strata"
-    if not os.access(exe, os.X_OK):
-        raise SystemExit("Build the local engine with runtime/build.sh first.")
+    if packaged:
+        exe = "component:strata-q4-lite"
+    elif not os.access(exe, os.X_OK):
+        raise SystemExit("Use ./runtime/qwen stock, or run runtime/build.sh for the custom engine.")
     cfg = dict(exe=str(exe), cwd=str((BASE.parent/"terminal/current").resolve()),
                arch="qwen4exp_q4_lite", lib_dirs=[], shape_title="Qwen Qwen4-35B-A3B")
     cfg.update(model_name=MODEL, tokenizer=str(pack/"tokenizer"), log=str(dest/"engine.log"),
@@ -84,7 +94,7 @@ def make_profile(dest, *, prefill=DEFAULT_PREFILL, mtp_window=DEFAULT_MTP_WINDOW
                args=args, args_written=args, args_derived=args, drafting="mtp",
                qwen4_mtp=str(mtp), qwen4_mtp_mode="on", qwen4_mtp_spec=mtp_window,
                env={"STRATA_PREFILL_CPU_SHARE": "0", "STRATA_SPEC_COST": "1", **prompt_env,
-                    "STRATA_DENSE_ARENA": mode})
+                    "STRATA_NATIVE_DENSE_ARENA": mode, "STRATA_ROUTE_TAIL_SKIP": "0"})
     if chat_defaults:
         cfg.update(reasoning_effort="low", reasoning_budget_tokens=0, answer_room=False, fit_max_tokens=False)
     profile = dest/"profile.json"
@@ -259,9 +269,18 @@ def main():
     policy = desktop_policy(drafter)
     kernel = desktop_kernel(policy)
     scheduler = tool_scheduler(kernel)
-    command = ["strata"]
+    packaged = os.environ.get("QWEN_PACKAGED", "0") == "1"
+    if packaged and (policy != "stock" or kernel != "stock" or scheduler != "off"):
+        raise SystemExit("Use ./runtime/qwen stock for the packaged engine.")
+    terminal = BASE.parent / "terminal/current"
+    try:
+        version = terminal_version(terminal)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    command = [str(terminal / "bin/strata")]
     profile = make_profile(dest, mtp_window=width, mmap_experts=mmap_experts, context=context, prefill=prefill, prompt_env=prompt_env,
-                           expert_budget=expert_budget, chat_defaults=long_chat, elastic=elastic, ple_io=ple_io)
+                           expert_budget=expert_budget, chat_defaults=long_chat, elastic=elastic, ple_io=ple_io,
+                           packaged=packaged)
     if drafter == "dflash2":
         # Use the same profile override as the paired test. Explicit benchmark builders still default to MTP.
         cfg = json.loads(profile.read_text())
@@ -269,7 +288,7 @@ def main():
         cfg["exe"] = select_engine(cfg["exe"], policy, kernel)
         if scheduler=="fast":
             configure_tools(cfg)
-            command = [str(BASE.parent/"terminal/current/python/bin/python3"), "-I", "-B",
+            command = [str(terminal/"python/bin/python3"), "-I", "-B",
                        str(Path(__file__).with_name("tool_server.py"))]
         profile.write_text(json.dumps(cfg, indent=2) + "\n")
     proc = subprocess.Popen([*command, "serve", "--profile", str(profile),
@@ -302,6 +321,9 @@ def main():
                 raise SystemExit(f"Stopping. Expected {key}={value}, got {engine.get(key)}. "
                                  "Check free GPU memory and the engine log.")
         log = (dest/"engine.log").read_text()
+        if engine.get("version") != version:
+            raise SystemExit(f"Expected engine {version} to match Control, got {engine.get('version')}. "
+                             "Use matching components or rebuild in a fresh checkout.")
         verify_ple(log, ple_io)
         if elastic:
             markers = ("elastic K/V: 16384 of 131072 cells", "below slot 10240",
@@ -311,8 +333,8 @@ def main():
             print("128flex active · elastic INT8 KV · current conversation only", flush=True)
         if mmap_experts and ("experts via mmap" not in log or engine.get("arena_mib") != 0):
             raise SystemExit("The engine did not confirm file-backed experts with a zero-sized host expert arena.")
-        pooled = os.environ.get("STRATA_DENSE_ARENA", "1") == "1"
-        if ("STRATA_DENSE_ARENA=1:" in log) != pooled:
+        pooled = os.environ.get("STRATA_NATIVE_DENSE_ARENA", "1") == "1"
+        if ("STRATA_NATIVE_DENSE_ARENA=1:" in log) != pooled:
             raise SystemExit("The dense-weight allocator in the engine log differs from the requested mode.")
         verify_drafter(engine, log, drafter, policy)
         verify_kernel(log, kernel)
