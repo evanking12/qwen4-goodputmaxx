@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.env*
+/runtime/.build/
+/runtime/bin/
+/runtime/scheduler/build/
+/runtime/scratch/
+*.gguf
+*.safetensors
+*.log
+*.qcow2
+
+/evaluation/.data/
+/replays/

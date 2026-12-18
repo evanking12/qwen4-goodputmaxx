@@ -1,0 +1,407 @@
+# qwen4-goodputmaxx
+
+Run **Qwen4-35B-A3B on one 16 GB RTX 4080 SUPER** with a tuned [Strata](https://github.com/Niko1221/Strata) CUDA engine and two clickable OpenCode profiles. The goal is to get more correct answers back while they are still useful. The repository includes the runtime changes, a reproducible evaluation and the measurements behind the defaults.
+
+**Speed delivered 78.45 correct, on-time answers per active minute vs 21.92 for Strata Compact** on 600 held-out routine prompts. That is **3.58× goodput**. Accuracy rose from 504/600 to 539/600. Both sides used low reasoning and the same concise instruction. Model files and serving settings changed together.
+
+[Choose a profile](#choose-a-profile) · [Optimizations](#what-changed-in-the-engine) · [Run it](#run-it) · [Full report](#full-benchmark-report) · [Benchmark tables](#benchmark-tables) · [Raw data](results/README.md)
+
+![Compact vs Speed on the same 600 held-out prompts. Correct on-time answers rose from 458 to 528 and engine decode rose from 170 to 367 tokens per second.](docs/figures/holdout.png)
+
+**Goodput** counts answers that passed the grader *and* met both deadlines, divided by the time spent on every request. For routine work, the first visible text had to arrive within 2 seconds and the answer had to finish within 10 seconds. A wrong answer still consumes time. Engine decode rose **2.15×**. The rest of the goodput gain also reflects shorter responses and more passes within the deadlines.
+
+**What was held out?** We set aside 200 GSM8K math questions, 200 CRUXEval Python output predictions, 100 IFEval instruction checks and 100 generated inventory lookups before validation. None of those prompts or IDs appeared in the 600-question development set. They test new examples from the same task families. Only Compact and Speed ran on this [reserved set](evaluation/selection.csv).
+
+## Choose a profile
+
+Click **Speed 1,024** or **Deep 3,072** below the OpenCode prompt. The filled circle marks the active profile. Switch before sending a message or between turns. Both use the same loaded model.
+
+| Profile | Best use | Why we chose it |
+|---|---|---|
+| **Speed** · default | Everyday questions, short code changes and interactive work | With only the budget changed, routine goodput rose 19%. p99 completion fell from 9.42 to 4.69 seconds. |
+| **Deep** | Hard programming and math where the first answer matters | It solved 146/300 LiveCodeBench tasks vs Speed’s 125, including 23/125 hard tasks vs 14. It also gained 12 MATH-500 answers. |
+| **Tuned uncapped** · CLI control | Check whether the budget is cutting off useful work | It solved 472/500 math questions, two more than Deep. On coding, 97/300 replies had no final answer. |
+
+**Where Speed lost.** On coding, packaged Strata with the same IQ2_S files solved 141/300. Speed also trailed Compact on tool selection and strict multiple-choice formatting. These results come from one desktop and one pass per main configuration.
+
+### What low, concise and 1,024 each do
+
+1. **Low** sets `reasoning_effort="low"`. This asks Qwen to spend less effort on reasoning. Both Speed and Deep keep it.
+2. **Concise** appends this exact line once to the outgoing user turn. It leaves the requested final format up to the user.
+
+   > Keep your private reasoning as short as possible. Follow the original answer instructions exactly.
+
+3. **The reasoning budget** asks Strata to wrap up the reasoning phase if it reaches 1,024 or 3,072 tokens. Short answers can finish earlier. The model has **8,192 generated tokens total** for reasoning, the transition and the visible reply. Input, tools and conversation history share the larger 131,072-token context with that reply. The budget cannot guarantee that a final answer will fit.
+
+On the 64-prompt low-effort screen, adding just the concise line cut reasoning tokens by **47.5%** while decode stayed near 389 tokens/s. The separate 1,024 budget mattered most when the model kept working on a question it would still get wrong. On the 600 development questions, **12 requests accounted for 71.21 of 76.89 seconds saved**. The median barely moved and p95 rose by 44 ms.
+
+![Same engine, same 600 development questions. p95 went from 2.543 to 2.587 seconds. p99 fell from 9.422 to 4.694 seconds. Time on 42 shared misses fell from 112.08 to 66.03 seconds.](docs/figures/latency.png)
+
+### Exact model and configuration names
+
+The letters are the `arm` values in the CSVs. **Compact** is a Strata distribution. **Speed** and **Deep** are request settings on the tuned distribution. The profile uses existing Qwen weights without retraining them.
+
+| Arm | Name in the results | Exact model or OpenCode selection | Serving configuration |
+|---|---|---|---|
+| A | Strata Compact | `qwen4-35b-a3b-compact` | Packaged `Qwen4-35B-A3B-Compact.strata`, PLE Q4, vision loaded, MTP 2, 512-token prefill |
+| B | Packaged IQ2_S | `qwen4-35b-a3b-gsq-rco-iq2_s` | Packaged native engine with the same model files as C–E, automatic expert placement, MTP 3, 4,096-token prefill |
+| C | Tuned uncapped | `qwen4-35b-a3b-gsq-rco-iq2_s` | Custom CUDA engine, adaptive DFlash2 up to 6, 2,048-token prefill, no separate budget |
+| D | Speed 1,024 | `strata/qwen4-35b-a3b-gsq-rco-iq2_s#speed` | C with `reasoning_budget_tokens=1024` |
+| E | Deep 3,072 | `strata/qwen4-35b-a3b-gsq-rco-iq2_s#deep` | C with `reasoning_budget_tokens=3072` |
+
+A–C still have the 8,192-token overall limit. A and B use packaged engine component `0.1.77`. All tuned requests use the API model ID in C. The `#speed` and `#deep` suffixes are OpenCode selections. B–E use the ISTA-DASLab GSQ-RCO-IQ2_S trunk and the Unsloth IQ4_NL side table. See the [exact filenames, revisions and setup](docs/run.md) and [engine hashes](results/sources.json).
+
+## What changed in the engine
+
+Qwen4 is a mixture-of-experts model. Each token uses a selection of small networks called experts. Keeping them on the GPU avoids moving weights into place during generation. On a 16 GB card, the same memory also has to hold cached context and temporary workspaces.
+
+| Decision | What it does and why |
+|---|---|
+| [Expert placement and elastic INT8 KV](runtime/local/full_gpu.py) | The compact weight format lets all 10,240 experts start on GPU 0. Long inputs borrow slots for the key/value cache. [Layer-ordered refill](runtime/local/expert_order.py) restores experts as memory becomes available. Prefix reuse avoids reprocessing shared history. |
+| [Dense allocation and prefill](runtime/engine.patch) | One aligned allocation reduces memory overhead. The 2,048-token chunks, wide weight unpacking and split attention on eligible INT8 calls target prompt reading and decoding. The optional few-row quantized prefill path stays off because the small test showed faster reading but inconsistent end-to-end time. |
+| [PLE table in host RAM](runtime/local/ple.py) | Preload Qwen’s n-gram embedding table and check residency after loading experts. This trades host memory and startup time for fewer storage stalls during a session. Host expert weights remain file-backed. |
+| [Adaptive DFlash2](runtime/adaptive/engine/feedback.hpp) | A smaller model proposes up to five tokens alongside one target row. Qwen verifies them. The controller uses recent time per committed token and estimated acceptance to avoid paying to check unlikely guesses. The base confidence gate is 0.35 and the lookup window is eight. |
+| [Grouped expert kernels 1909](runtime/kernels/group.cu) | Gate/up variant 19 stages aligned activation data in 16-byte chunks. Down variant 9 reuses work across routed rows. A separate [concise replay](results/kernel_comparison.csv) improved decode from 467.27 to 473.24 tokens/s over 609, with a regression on its small tool subset. |
+| [Tool schema drafting](runtime/local/tool_server.py) and [scheduler](runtime/scheduler/policy.cpp) | Suggest predictable tool names and required field syntax, then let Qwen verify the suggestions and choose values. The calibrated lookahead setting is 0.75. A [synthetic 32-call check](results/tool_latency.csv) reduced mean time to a complete call from 419 to 351 ms. BFCL still exposed selection errors. |
+
+These changes interact. The A → D comparison measures a complete setup. B → C holds model files fixed but changes several runtime decisions. **C → D isolates the 1,024 budget.** The earlier kernel and tool checks used separate workloads and cannot be added to the 3.58× result.
+
+## Run it
+
+**Check the numbers on any machine** with Python 3.11+ and Git. No GPU or model download is needed.
+
+```sh
+git clone https://github.com/evanking12/qwen4-goodputmaxx.git
+cd qwen4-goodputmaxx
+python3 results/verify.py
+```
+
+**Try the engine** with the [Linux build and OpenCode guide](docs/run.md). This experimental source release targets CUDA SM 8.9 with 16 GB VRAM and 32 GB host RAM. It requires a compatible Strata terminal and separately downloaded weights. The rebuild passed compilation and scheduler checks. The reported measurements use the original deployed binary, whose hash differs from the rebuild.
+
+After setup, use the CLI to select one of the same profiles.
+
+```sh
+./runtime/qwen start
+./runtime/qwen vram
+./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --reasoning-budget 1024
+./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --reasoning-budget 3072
+./runtime/qwen chat --reasoning-effort low --concise --tokens 8192 --no-reasoning-budget
+./runtime/qwen stop
+```
+
+Use one chat command at a time. For a direct API client, send the effort, concise line and budget yourself. The [holdout replay](evaluation/README.md) rebuilds the 600 prompts, checks their hashes and scores each arm locally. [Sources and notices](THIRD_PARTY.md) credit the upstream projects.
+
+---
+
+## Full benchmark report
+
+<!-- report:start -->
+
+**One RTX 4080 SUPER · Qwen4-35B-A3B · December 17, 2026**
+
+Speed finished the 600 held-out routine questions in **6 minutes 44 seconds of active request time**. Strata Compact took **20 minutes 53 seconds**. Speed got 35 more answers right and 70 more answers right within the deadlines. The comparison includes different model files, engine settings and reasoning limits.
+
+The practical choice depends on the task. Speed kept the queue moving. On hard programming questions, Deep solved more problems even per hour. Strict tool selection and response formatting remain weaknesses.
+
+A is packaged Strata Compact. B uses the packaged native engine with the same IQ2_S files as the tuned configurations. C, D and E are the tuned engine with no separate budget, Speed 1,024 and Deep 3,072 respectively. The [experiment design](docs/methods.md) records model files, sampling, scoring and how the trials were paired.
+
+### What counted as useful work?
+
+For routine questions, a response had to pass its grader, show visible answer text within two seconds and finish within ten seconds. Divide the number that met all three requirements by the sum of **all** request times in minutes. A late or incorrect request still uses time. This measures one busy local client. It excludes loading, warmup, grading and idle time between requests.
+
+| Held-out routine set | Strata Compact | Speed 1,024 |
+|---|---:|---:|
+| Correct / 600 | 504 (84.00%) | 539 (89.83%) |
+| Correct and on time / 600 | 458 | 528 |
+| Correct per active minute, ignoring deadlines | 24.125 | 80.084 |
+| Active seconds | 1,253.49 | 403.82 |
+| **Correct and on time per active minute** | **21.92** | **78.45** |
+| Median / p95 finish, all 600 | 628 / 5,097 ms | 294 / 2,613 ms |
+| p99 finish, all 600 | 34.086 s | 4.118 s |
+| Median / p95 first visible text | 372 / 2,402 ms (599) | 195 / 1,252 ms (597) |
+| Engine prefill tokens/s | 2,713 | 4,026 |
+| Engine decode tokens/s | 170.24 | 366.57 |
+| Generated tokens / active second | 149.83 | 274.34 |
+| Reasoning / total generated tokens | 137,317 / 187,816 | 54,161 / 110,786 |
+| Estimated GPU joules per correct answer | 700 | 204 |
+| Peak observed GPU memory | 14,133 MiB | 15,555 MiB |
+| Request errors / length stops | 0 / 1 | 0 / 1 |
+
+Both arms received the same prompt texts and input token counts, 404,347 per arm, with zero reported prefix reuse. Speed generated **41% fewer tokens** and decoded **2.15×** as many tokens per engine second. Its **3.58×** goodput combines time saved and more answers meeting both deadlines. Higher GPU memory use is one cost.
+
+#### Where the accuracy changed
+
+| Task | Compact | Speed | Newly right / newly wrong | Correct on time, Compact → Speed |
+|---|---:|---:|---:|---:|
+| GSM8K arithmetic | 180/200 | 189/200 | 13 / 4 | 180 → 188 |
+| CRUXEval output prediction | 153/200 | 163/200 | 28 / 18 | 145 → 163 |
+| IFEval instruction checks | 73/100 | 87/100 | 16 / 2 | 56 → 77 |
+| Inventory lookup | 98/100 | 100/100 | 2 / 0 | 77 → 100 |
+| **All four** | **504/600** | **539/600** | **59 / 24** | **458 → 528** |
+
+Of 600 matched answers, 480 passed in both arms and 37 failed in both. The accuracy difference was **+5.83 percentage points** (paired 95% score interval **+2.93 to +8.89**). Both retrieved every inventory value. Two Compact responses failed the six-digit-only format. IFEval checks specified constraints, so its result says little about open-ended writing quality.
+
+#### How sensitive is 3.58×?
+
+The estimated gain was 56.53 correct, on-time answers per active minute. The paired 95% bootstrap interval for that **difference** was +45.19 to +67.70. A second analysis resampled matched IDs within each task to hold the task mix fixed. Its 95% interval for the **ratio** was **2.78× to 4.58×**.
+
+Two additional checks test how much the definition matters. Counting every correct answer regardless of latency gave **3.32×** (80.084 vs 24.125 per minute). Removing all 100 IFEval questions while keeping the deadlines gave **3.10×** (133.76 vs 43.21). These are post hoc sensitivity checks on the same pass. They do not measure variation across launches, seeds, hardware or new task mixes.
+
+### Which change helped?
+
+The held-out set compared only Speed with Compact. The earlier development set lets us separate three different decisions.
+
+| Configuration on the same 600 development IDs | Correct | On time and correct | Per active minute | Decode tok/s |
+|---|---:|---:|---:|---:|
+| A · Compact | 509 | 474 | 24.43 | 163 |
+| B · Packaged Strata, matched IQ2_S files | 560 | 547 | 54.66 | 265 |
+| C · Tuned, no separate reasoning limit | 555 | 548 | 67.06 | 356 |
+| D · Tuned Speed | 556 | 550 | 79.82 | 351 |
+
+**Keep the model files fixed.** Speed delivered 46.0% more timely successes per minute than B but got four fewer questions right, with eight gains and 12 losses. The paired interval for accuracy was −2.30 to +0.87 points. That crosses zero and extends beyond the prespecified ±2 point equivalence band. Accuracy parity is unresolved. Removing all 16 IDs with reported prefix reuse in B left a 44.8% rate gain and the same four-answer deficit. Eleven of the 12 losses also occurred in C, so the budget alone cannot explain most of them.
+
+**Change only the budget.** C and D were interleaved. Speed gained three answers and lost two, an accuracy change of +0.17 points (95% interval −0.76 to +1.16). Its decode rate actually fell slightly, yet goodput rose **19.0%**. A net loss of one CRUXEval answer failed the stricter no-task-loss rule. The recommendation is workload-specific.
+
+| Development cases | Count | Time with no separate limit | Time with Speed | Time saved |
+|---|---:|---:|---:|---:|
+| Wrap-up triggered | 12 | 115.99 s | 44.78 s | 71.21 s |
+| All others | 588 | 374.31 s | 368.63 s | 5.69 s |
+| Total, before rounding | 600 | 490.30 s | 413.41 s | 76.89 s |
+
+**Two percent of requests accounted for 92.6% of the time saved.** Six of those 12 were correct in each arm. None met both deadlines and passed under Speed. Ending those requests sooner helped the next ones. At the same mix, 10,000 requests would save about **21 minutes of active time**. That is a projection. A workload with few long replies could see little improvement. Nine of the held-out Speed requests triggered wrap-up, all on IFEval. There was no uncapped holdout arm to estimate their savings.
+
+#### What happens when an answer never arrives?
+
+A low budget is most useful when a long attempt is going nowhere. We cannot know that at submission time. We can check what happened to the **same questions** after both runs. On the 42 development questions both configurations answered incorrectly, elapsed time fell from **112.08 to 66.03 seconds**. That saved **46.04 seconds** even though none became correct. The five shared misses where Speed triggered wrap-up consumed 60.59 vs 15.30 seconds.
+
+Four uncapped requests exhausted the entire 8,192-token allowance. Together they used 84.58 seconds. With Speed those same four took 27.48 seconds, one became correct and one still exhausted the limit. These groups overlap. Their savings should not be added, and the four selected for a bad uncapped outcome are a retrospective example.
+
+| Same engine, 600 interleaved questions per setting | Tuned uncapped | Speed 1,024 |
+|---|---:|---:|
+| p50 completion | 0.295 s | 0.291 s |
+| p95 completion | 2.543 s | 2.587 s |
+| p99 completion | 9.422 s | 4.694 s |
+| Slowest request | 28.665 s | 16.803 s |
+| Time on wrong or late requests | 179.16 s | 97.81 s |
+| Reasoning tokens | 87,921 | 53,287 |
+| Responses with no final text | 6 | 4 |
+| Length stops | 4 | 1 |
+
+**p95** is the time by which roughly 95% of replies finished. **p99** describes the slowest edge of the distribution, with only about six requests above it in a run of 600. We use elapsed client time for every attempt, including empty and incomplete responses. The p99 fell about 50%, while p95 was 44 ms higher. This is consistent with protecting against rare stalls while leaving ordinary requests much the same.
+
+An exploratory paired bootstrap by task gives a 95% interval of −0.508 to +0.255 seconds for the p95 change and −13.075 to −0.579 seconds for p99, Speed minus uncapped. The latter is wide. A handful of slow prompts have outsized influence. The [tail calculation](results/latency.py) uses 4,000 resamples and linear interpolation at (n − 1) × p.
+
+#### Does the concise line itself help?
+
+**Change only the instruction.** On a separate 64-question screen with the tuned engine and no separate budget, adding the concise sentence cut reasoning tokens from 22,218 to 11,667. Decode stayed near 389 tokens/s. Timely successes per minute rose from 37.76 to 58.13, while accuracy moved from 60 to 59 correct. Compact with native prompting scored 55 vs 54 with matched prompting and took 421 vs 207 seconds. These small screens cannot establish accuracy equivalence. Both sides of the 3.58× comparison already received the concise instruction.
+
+On the same 64 low-effort requests, completion p95 moved from 7.029 to 3.273 seconds and p99 from 15.076 to 7.116. One fewer answer passed and the median rose from 0.371 to 0.389 seconds. With only 64 examples, p99 depends largely on the two slowest observations. These figures describe this screen, with no separate budget in either arm.
+
+#### When requests queue up
+
+At 0.8 arrivals per second, two tuned configurations got exactly the same 45 of 48 questions right. Request eight failed in both. With no separate budget it generated 8,192 tokens and took about 14.5 seconds. Speed returned after 1,055 tokens in about 2.2 seconds. **Fourteen subsequent correct replies met deadlines they had missed** in the uncapped trace. On-time successes rose from 31 to 45.
+
+![Completion time per request in the 0.8 arrival replay. Request eight failed in both runs. Speed reduced its duration and fourteen later correct replies met both deadlines.](docs/figures/queue.png)
+
+With that arrival schedule, p95 fell from **15.730 to 1.125 seconds** and p99 from **16.927 to 1.701 seconds**. These include queueing behind earlier requests. At 48 requests, p99 sits between the two longest waits. This example shows how **one** long failure can affect the rest of a short trace. It does not predict steady-state p99 for a production service.
+
+At four requests in flight, both delivered 34 correct on time. Speed finished the trace in 19.61 s vs 32.28 s. These short [AIPerf traces](results/load_metrics.csv) reuse a 48-prompt set and count wall time from first submission through last completion. One slow request can dominate such a short test.
+
+### Harder tasks expose tradeoffs
+
+![Paired accuracy changes by benchmark. Speed beats Compact on routine, math and coding, loses on tools and strict formatting, and trails the matched-weight packaged engine on coding.](docs/figures/accuracy.png)
+
+Each cell counts correct responses from a single attempt per problem. Public tasks use local scoring and fixed subsets. Deep ran only on math and code.
+
+| Test | N | A Compact | B Packaged IQ2_S | C Tuned uncapped¹ | D Speed | E Deep |
+|---|---:|---:|---:|---:|---:|---:|
+| MATH-500 | 500 | 411 | 468 | 472 | 458 | 470 |
+| LiveCodeBench Python | 300 | 100 | 141 | 126 | 125 | 146 |
+| ↳ Hard subset | 125 | 8 | 20 | 11 | 14 | 23 |
+| BFCL v4 single turn | 300 | 261 | 250 | 251 | 251 | — |
+| MMLU-Pro strict | 420 | 286 | 262 | 266 | 264 | — |
+| ↳ Same replies, choice extracted | 420 | 292 | 340 | 343 | 339 | — |
+
+¹ All arms kept the 8,192 generated-token allowance. “Uncapped” removes just the separate reasoning budget. Indented rows overlap their parent.
+
+![Coding comparison. Deep solved 146 across all 300 tasks and 23 on the 125 hard problems, where it delivered 63.3 correct solutions per active hour.](docs/figures/coding.png)
+
+**Programming.** Deep solved 21 more than Speed, with 26 gains and five losses (+7.00 points, paired 95% interval +3.61 to +10.95). Speed still solved more per minute across the full 300, 5.99 vs 4.99. On the 125 hard problems, Deep won on both count and rate, 23 vs 14 solutions and 63.3 vs 54.4 solutions per active hour. The hard-subset rate difference is uncertain. These are single Python submissions, excluding test execution time.
+
+The choice of baseline changes the conclusion. Speed beat Compact by 25 solutions but trailed matched-weight B by 16 (−5.33 points, interval −10.19 to −0.64). Deep led B by five, with an inconclusive interval of −3.34 to +6.72 points. Simply dropping the budget left 97 tuned responses with no final answer. Length stops were 33, 94, 100, 31 and 30 across A–E. These categories can overlap. One Compact submission hit the grading sandbox resource limit and counted as a failure.
+
+**Math.** Deep recovered 12 Speed misses without losing any Speed passes. Its timely rate fell from 73.20 to 60.90 per minute. The tuned engine without a separate limit solved two more than Deep.
+
+**Tools.** Speed lost 14 Compact passes and gained four (−3.33 points, interval −6.53 to −0.63). Both tuned arms scored 251/300. The budget did not trigger here. A comparison with the same weights, same prompts and only the tool scheduler toggled would help isolate this.
+
+**Formatting.** Strict MMLU-Pro required a single letter. Speed trailed Compact by 22. Using an upstream extractor on those same replies reversed the comparison to a 47-answer lead. The strict score remains primary. This difference matters for applications that parse exact output.
+
+### Benchmark tables
+
+These tables use [per-request measurements](results/measurements.csv) and [engine statistics](results/metrics.csv). Each benchmark has its own difficulty, output lengths and grader. Compare configurations **within a table**. The units below apply to every serial benchmark.
+
+- **Correct** counts all grader passes. **On time¹** counts passes that also met both deadlines.
+- **Read tok/s** divides new input tokens by engine prefill seconds. **Decode tok/s** divides all generated tokens, including reasoning, by engine generation seconds.
+- **Correct/min** includes late passes. **Goodput** counts only timely passes per active minute. Both use the sum of client times for all attempts including failures.
+- **GPU J/correct** divides estimated GPU energy across *all attempts* by the number correct. It includes energy spent on mistakes. We integrated board power sampled every 500 ms. CPU and system energy are excluded. Initial C/D development timings had approximate power alignment.
+- **p95 and p99** are seconds from submission to completion across all attempts. First visible text is a separate measure.
+
+¹ The routine and MMLU-Pro deadlines are 2 seconds to visible text and 10 seconds to finish. Math, code and tools use 10 and 60 seconds. For tool-only replies, first tool payload replaces first visible text.
+
+**What was tested.** GSM8K requires an exact final integer line. CRUXEval checks a Python value and type. IFEval checks all requested constraints. Inventory requires exactly the recovered six digits. MATH-500 uses symbolic verification. LiveCodeBench runs single Python submissions against public and private tests in isolation. BFCL checks single-turn tool calls and cases where no tool is relevant. MMLU-Pro uses strict letter-only scoring first. See [source revisions](results/sources.json), [selected external cases](evaluation/external.csv) and [grader definitions](docs/methods.md).
+
+
+#### Held-out routine · 600
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 504 | 458 | 2,713 | 170 | 24.12 | 21.92 | 700 | 5.097 | 34.086 |
+| Speed | 539 | 528 | 4,026 | 367 | 80.08 | 78.45 | 204 | 2.613 | 4.118 |
+
+#### Development · 600
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 509 | 474 | 2,796 | 163 | 26.23 | 24.43 | 629 | 4.966 | 33.229 |
+| Packaged IQ2_S | 560 | 547 | 2,497 | 265 | 55.96 | 54.66 | 238 | 3.359 | 9.480 |
+| Tuned uncapped | 555 | 548 | 3,979 | 356 | 67.92 | 67.06 | 232 | 2.543 | 9.422 |
+| Speed | 556 | 550 | 3,966 | 351 | 80.69 | 79.82 | 196 | 2.587 | 4.694 |
+
+#### LiveCodeBench · 300
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 100 | 79 | 530 | 191 | 0.93 | 0.73 | 18,629 | 44.651 | 48.222 |
+| Packaged IQ2_S | 141 | 132 | 2,557 | 309 | 2.62 | 2.45 | 5,862 | 28.234 | 29.018 |
+| Tuned uncapped | 126 | 120 | 4,089 | 404 | 2.94 | 2.80 | 5,757 | 22.640 | 23.825 |
+| Speed | 125 | 125 | 3,778 | 423 | 5.99 | 5.99 | 2,845 | 19.940 | 21.922 |
+| Deep | 146 | 146 | 3,836 | 416 | 4.99 | 4.99 | 3,406 | 20.041 | 21.121 |
+
+#### LiveCodeBench hard subset · 125
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 8 | 1 | 370 | 192 | 0.11 | 0.01 | 159,343 | 46.821 | 48.479 |
+| Packaged IQ2_S | 20 | 16 | 2,820 | 308 | 0.49 | 0.39 | 31,262 | 28.629 | 29.117 |
+| Tuned uncapped | 11 | 9 | 4,410 | 399 | 0.34 | 0.28 | 50,039 | 22.944 | 24.131 |
+| Speed | 14 | 14 | 3,865 | 419 | 0.91 | 0.91 | 18,788 | 21.278 | 22.002 |
+| Deep | 23 | 23 | 3,942 | 412 | 1.05 | 1.05 | 16,092 | 20.881 | 21.859 |
+
+#### MATH-500 · 500
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 411 | 373 | 426 | 198 | 7.67 | 6.96 | 2,264 | 35.762 | 39.187 |
+| Packaged IQ2_S | 468 | 458 | 832 | 330 | 31.94 | 31.25 | 460 | 7.341 | 25.175 |
+| Tuned uncapped | 472 | 467 | 1,469 | 468 | 53.32 | 52.76 | 318 | 3.971 | 14.420 |
+| Speed | 458 | 458 | 1,437 | 484 | 73.20 | 73.20 | 231 | 2.834 | 3.599 |
+| Deep | 470 | 470 | 1,461 | 477 | 60.90 | 60.90 | 279 | 4.034 | 7.897 |
+
+#### BFCL v4 single turn · 300
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 261 | 260 | 3,009 | 196 | 56.55 | 56.34 | 299 | 1.671 | 2.774 |
+| Packaged IQ2_S | 250 | 250 | 1,939 | 333 | 77.83 | 77.83 | 173 | 1.254 | 2.006 |
+| Tuned uncapped | 251 | 251 | 3,185 | 423 | 103.55 | 103.55 | 150 | 1.029 | 1.703 |
+| Speed | 251 | 251 | 3,193 | 426 | 109.44 | 109.44 | 146 | 0.882 | 1.500 |
+
+#### MMLU-Pro strict · 420
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 286 | 249 | 1,046 | 192 | 10.32 | 8.98 | 1,673 | 31.669 | 34.534 |
+| Packaged IQ2_S | 262 | 261 | 1,290 | 302 | 24.10 | 24.01 | 588 | 6.204 | 25.871 |
+| Tuned uncapped | 266 | 265 | 2,465 | 417 | 41.48 | 41.32 | 402 | 2.911 | 15.631 |
+| Speed | 264 | 263 | 2,425 | 393 | 64.49 | 64.25 | 255 | 2.520 | 3.059 |
+
+#### MMLU-Pro extracted choice · same 420 replies
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact | 292 | 249 | 1,046 | 192 | 10.53 | 8.98 | 1,639 | 31.669 | 34.534 |
+| Packaged IQ2_S | 340 | 317 | 1,290 | 302 | 31.28 | 29.16 | 453 | 6.204 | 25.871 |
+| Tuned uncapped | 343 | 322 | 2,465 | 417 | 53.49 | 50.21 | 312 | 2.911 | 15.631 |
+| Speed | 339 | 324 | 2,425 | 393 | 82.82 | 79.15 | 198 | 2.520 | 3.059 |
+
+#### Prompt and profile checks · same 64 development prompts
+
+| Setup | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | GPU J/correct | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Compact native | 55 | 40 | 2,303 | 169 | 7.84 | 5.70 | 2,192 | 33.655 | 60.385 |
+| Compact | 54 | 46 | 2,306 | 165 | 15.69 | 13.36 | 951 | 12.995 | 35.469 |
+| Packaged IQ2_S | 57 | 54 | 2,967 | 254 | 25.34 | 24.00 | 499 | 5.569 | 26.720 |
+| Tuned uncapped | 59 | 58 | 4,557 | 387 | 54.00 | 53.08 | 295 | 3.125 | 9.098 |
+| Speed | 59 | 58 | 4,564 | 340 | 69.42 | 68.25 | 226 | 2.973 | 3.655 |
+| Tuned low alone | 60 | 59 | 4,832 | 389 | 38.40 | 37.76 | 437 | 7.029 | 15.076 |
+| Tuned low + concise | 59 | 57 | 4,785 | 389 | 60.17 | 58.13 | 278 | 3.273 | 7.116 |
+
+
+Compact native leaves out the explicit effort and suffix. Tuned low alone and tuned low + concise form a separate paired screen on the same engine without a budget. That concise control repeats C in another visit. All 64 quick prompts come from development. The hard coding and extracted-choice rows overlap the full sets above.
+
+#### AIPerf load tests · 48 requests per profile
+
+These rates use **wall time** from the first submission to the last completion. Output tokens/s includes waiting and idle gaps in that window. The client recorded completion latency including queueing. The 12 profiles reused the same 48 prompts, with one serving slot. Packaged IQ2_S reported substantial prompt reuse in the concurrency and arrival profiles. These are warm-serving observations. No per-request power readings are available for this load comparison.
+
+
+| Traffic and profile | Correct | On time¹ | Wall s | Output tok/s | Correct/min | Goodput | p95 s | p99 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Serial · Compact | 41 | 41 | 62.12 | 150.0 | 39.60 | 39.60 | 1.970 | 15.775 |
+| Serial · Packaged IQ2_S | 46 | 46 | 38.06 | 207.5 | 72.52 | 72.52 | 1.237 | 8.200 |
+| Serial · Tuned uncapped | 45 | 45 | 33.38 | 334.5 | 80.88 | 80.88 | 1.121 | 8.863 |
+| Serial · Speed | 45 | 45 | 19.92 | 202.5 | 135.57 | 135.57 | 1.126 | 1.656 |
+| 4 in flight · Compact | 41 | 9 | 60.91 | 153.0 | 40.39 | 8.87 | 26.193 | 28.153 |
+| 4 in flight · Packaged IQ2_S | 45 | 39 | 39.31 | 285.2 | 68.68 | 59.52 | 24.022 | 24.106 |
+| 4 in flight · Tuned uncapped | 45 | 34 | 32.28 | 346.0 | 83.65 | 63.20 | 15.471 | 16.491 |
+| 4 in flight · Speed | 45 | 34 | 19.61 | 205.6 | 137.68 | 104.02 | 2.894 | 3.868 |
+| 0.8 req/s · Compact | 41 | 5 | 67.77 | 137.5 | 36.30 | 4.43 | 45.901 | 52.668 |
+| 0.8 req/s · Packaged IQ2_S | 46 | 35 | 58.94 | 135.0 | 46.82 | 35.63 | 13.836 | 14.447 |
+| 0.8 req/s · Tuned uncapped | 45 | 31 | 58.92 | 189.5 | 45.82 | 31.57 | 15.730 | 16.927 |
+| 0.8 req/s · Speed | 45 | 45 | 58.92 | 68.4 | 45.82 | 45.82 | 1.125 | 1.701 |
+
+
+### Why stop at 1,024?
+
+Earlier tests enabled the experimental few-row quantized prefill path. They are reported separately from the main study, which used normal prefill. The [earlier rows](results/budget_sweeps.csv) use the same low effort, concise line, 8,192-token allowance and routine deadlines. They reuse development questions. We did not collect comparable board energy for these sweeps.
+
+The best **tested goodput in the complete 600-question budget sweep** came at 1,024. An additional sweep found even shorter budgets could be faster. At 248, four fewer questions passed overall than at 1,024, with one gain and five losses. The 512 setting lost one net pass. We favored 1,024 for the complete validation and greater reasoning room. These data do not establish a universal optimum.
+
+The lower sweep stopped after 2,298 completed requests. We retained only the complete 16-request blocks, leaving 572 matched questions per setting and excluding ten unmatched observations. Compare the lower budgets with the 1,024 row in **their own table**.
+
+
+#### Earlier 600-question sweep
+
+| Budget | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | p95 s | p99 s | Length stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Uncapped | 553 | 547 | 4,557 | 411 | 83.21 | 82.31 | 2.020 | 7.123 | 1 |
+| 1,024 | 555 | 548 | 4,543 | 388 | 97.18 | 95.95 | 1.961 | 4.357 | 0 |
+| 2,048 | 554 | 546 | 4,545 | 392 | 90.07 | 88.77 | 2.019 | 5.883 | 0 |
+| 3,072 | 554 | 546 | 4,550 | 398 | 88.69 | 87.41 | 2.020 | 6.655 | 0 |
+
+#### Lower budgets · 572 matched questions
+
+| Budget | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | p95 s | p99 s | Length stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 248 | 522 | 522 | 4,576 | 398 | 98.67 | 98.67 | 1.794 | 3.723 | 1 |
+| 512 | 525 | 525 | 4,607 | 384 | 97.91 | 97.91 | 1.974 | 3.653 | 0 |
+| 768 | 524 | 518 | 4,613 | 387 | 95.64 | 94.55 | 2.035 | 3.658 | 0 |
+| 1,024 | 526 | 520 | 4,616 | 387 | 94.02 | 92.95 | 2.002 | 4.369 | 0 |
+
+#### Few-row prefill · 64 prompts per visit
+
+| Visit | Correct | On time¹ | Read tok/s | Decode tok/s | Correct/min | Goodput | p95 s | p99 s | Length stops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Off · A1 | 58 | 57 | 5,029 | 405 | 65.39 | 64.26 | 3.359 | 5.533 | 0 |
+| On · B1 | 59 | 58 | 5,169 | 437 | 51.63 | 50.76 | 3.361 | 10.508 | 1 |
+| On · B2 | 59 | 58 | 5,181 | 445 | 48.02 | 47.21 | 3.365 | 13.711 | 1 |
+
+
+The 64-prompt prefill check changed the kernel used for eligible small expert groups. Reading 60,848 tokens sped up about 2.9% across the two enabled visits relative to the single off visit. The model generated 16,622, 24,741 and 27,494 tokens in A1, B1 and B2. The resulting end-to-end times were 53.22, 68.56 and 73.72 seconds. With different output lengths and no final reversed control, that small prefill win was insufficient to enable the switch by default.
+
+### Scope
+
+The main study contains 11,504 request observations including 576 under load. The 4,880 earlier budget and prefill observations are separate. Repeated visits, subsets and secondary grades are not independent questions. These are local results from one GPU. Speed went first on holdout. A launch-order effect or hardware drift could contribute. A reversed-order repeat would directly test this. No full long-context sweep or repository-repair evaluation was completed. There is no overall intelligence score or official leaderboard claim.
+
+[Methods and settings](docs/methods.md) · [Verify the measurements](results/README.md) · [Replay the holdout](evaluation/README.md) · [Home](README.md)
+
+<!-- report:end -->

@@ -1,0 +1,162 @@
+--- a/generate.cpp
++++ b/generate.cpp
+@@ -1,2 +1,6 @@
++#include "features.hpp"
++#include "schema.hpp"
++#include "branch.hpp"
++#include "policy.hpp"
+ #include "feedback.hpp"
+ #include "strata/core/logit_bias.hpp"
+@@ -20231,4 +20235,5 @@
+             // -1 (absent) = no LP lines, so a server that never asks sees today's output.
+             int req_logprobs = -1;
++            ctx6::Schema schema6;
+             // allowed=a,b,c: with logprobs, print only these token ids (renormalized server-side).
+             std::vector<int32_t> req_allowed;
+@@ -20298,4 +20303,5 @@
+                         }
+                     }
++                    else if (key == "ctx6_schema") schema6.load(tok.substr(eq+1));
+                     else if (key == "temperature") req_temperature = fv;
+                     else if (key == "top_p") req_top_p = fv;
+@@ -23207,4 +23213,12 @@
+             static std::FILE* const df2_trace = [] { const char* tf = std::getenv("STRATA_SPEC_TRACE"); return tf != nullptr && tf[0] != '\0' ? std::fopen(tf, "a") : nullptr; }();
+             qwen_d6::Feedback feedback;
++            ctx6::Policy context6;
++            bool start_think = false;
++            for (int64_t ii=std::max<int64_t>(0,n-32); ii<n; ++ii) {
++                if (ids[ii]==248068) start_think=true;
++                if (ids[ii]==248069) start_think=false;
++            }
++            context6.begin(start_think);
++            if(context6.enabled()) context6.init(&ids[0],int(n),int(schema6.plans.size()));
+             static const bool trace_nopick = std::getenv("STRATA_SPEC_TRACE_NOPICK") != nullptr;   // the lookup draft is logged but never taken
+             std::array<int32_t, 8> tr_d{};
+@@ -24186,4 +24200,13 @@
+                 return true;
+             };
++
++            const bool tree_ple = !ss.ple.ready() ||
++                ((ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) && ss.ple.w.value_bf16 != nullptr);
++            const bool tree_ok = req_df2 && use_df2 && !use_mtp && !o.draft_auto && !pipe && !multi_gpu &&
++                n_stages == 1 && o.batch == 0 && !gated_proposal && S_mtp == 6 && tree_ple &&
++                req_sp.greedy && hist_n == 0 && req_sp.penalty_repeat == 1.f && req_sp.penalty_present == 0.f &&
++                req_sp.penalty_freq == 0.f && !req_bias_present && req_allowed.empty() && req_logprobs < 0 &&
++                !g_deterministic && !req_la.loaded() && fol == nullptr && df2_trace == nullptr && !pl_ran;
++            d6tree::Request tree_request(tree_ok, g.idx_top_k + g.idx_block - 1);
+             static const bool solo_df2_defer = [] {
+ #if defined(STRATA_GPU_METAL)
+@@ -24209,4 +24232,5 @@
+                 float pp[strata::core::Dflash2Drafter::kDrafts];
+                 const float* tp = df2_win_taps(a_ + 1, err);
++
+                 if (tp == nullptr || !df2.draft(tp, a_ + 1, p, outv[(size_t) a_], dd, pp, err)) return false;
+                 for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
+@@ -24276,4 +24300,5 @@
+                         int32_t dd[strata::core::Dflash2Drafter::kDrafts];
+                         float pp[strata::core::Dflash2Drafter::kDrafts];
++
+                         if (!df2.draft(ver.tap_dev(), dfr_n, dfr_pos, dfr_anchor, dd, pp, err)) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                         for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
+@@ -24392,4 +24417,22 @@
+                     if (sx > 0 && p + sx <= o.max_context) { T = sx; win_forced = true; }
+                 }
++                context6.pending=false;
++                schema6.used=false;
++                if ((context6.enabled() || schema6.active) && stock_d6 && !first_window && !from_sfx && !merged &&
++                    !chain_n && !win_forced && !gated_proposal && req_temperature<=0 &&
++                    req_allowed.empty() && !req_bias_present && req_logprobs<0 && hist_n==0 && !fol &&
++                    S>=6 && S_mtp==6 && drafts.size()>=5 && dprob.size()>=5 &&
++                    p+6<=o.max_context && cap_now()-produced_n>=6) {
++                    int literal=0;
++                    if (schema6.active && !df2_trace && S_look>=8 && S>=8 && drafts.size()>=7 &&
++                        p+8<=o.max_context && cap_now()-produced_n>=8)
++                        literal=schema6.propose(drafts.data());
++                    if (literal) T=literal;
++                    else if (context6.enabled()) T=context6.choose(T,p,drafts.data(),dprob.data(),feedback.price());
++                }
++                auto tree_round = tree_request.pick(T, p, x, (int)n_vocab, drafts.empty() ? -1 : drafts[0],
++                    dprob.data(), feedback.price(), std::min<int64_t>(cap_now()-produced_n, o.max_context-p),
++                    context6.pending && !schema6.used && stock_d6 && draft_on && !first_window && !merged && !from_sfx && chain_n == 0 &&
++                    !gated_proposal && !win_forced && S_mtp == 6 && drafts.size() >= 5 && dprob.size() >= 5);
+                 int T_mtp = T;
+                 T += chain_n;
+@@ -24585,6 +24628,19 @@
+                 const auto decode_pool_fn = use_mtp && mtp.prob() ? invariant_win_pool_fn : win_pool_fn;
+                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
+-                bool run_ok = ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
+-                while (!run_ok && !drive.d.failed && req_df2 && T > 1 && !first_window && !merged && !gated_proposal &&
++                bool run_ok = tree_round.used
++                    ? ver.run_tree(T, tree_round.plan, p, decode_pool_fn, win_pool_user, outv.data(), err)
++                    : ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
++                // Before a tree graph is launched, a capture allocation may fail. The ordinary
++                // window is still intact. Retry the original D6 width before the usual OOM path.
++                if (!run_ok && tree_round.used && !drive.d.failed &&
++                    err.find("out of memory") != std::string::npos && err.find("instantiate") != std::string::npos) {
++                    tree_request.disable(tree_round);
++                    T = T_mtp = tree_round.base;
++                    err.clear();
++                    drive.d.layers = drive.d.experts = 0;
++                    drive.d.failed = false;
++                    run_ok = ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
++                }
++                while (!run_ok && !tree_round.used && !drive.d.failed && req_df2 && T > 1 && !first_window && !merged && !gated_proposal &&
+                        err.find("out of memory") != std::string::npos) {
+                     --T;
+@@ -24649,5 +24705,6 @@
+                 }
+                 int a = merged ? T - 1 : 0;   // a merged window commits every row, as the prompt windows do
+-                while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
++                if (tree_round.used) a = tree_round.walk(T, outv.data(), window.data());
++                else while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
+                 if (fol != nullptr && fol_lp != nullptr) {   // rows 0..a have valid logits (their inputs are the accepted tokens)
+                     std::vector<int32_t> fol_tg((size_t) a + 1, -1);
+@@ -24685,5 +24742,5 @@
+                     adapt_thr = std::thread([&, u = std::move(usnap)] { strata::platform::name_this_thread("strata-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(u); });
+                 }
+-                if (!ver.commit(a + 1, err)) {
++                if (!(tree_round.used ? ver.commit_tree(tree_round.path, a + 1, err) : ver.commit(a + 1, err))) {
+                     exit_if_gpu_fatal(err);
+                     if (adapt_thr.joinable()) adapt_thr.join();
+@@ -24706,4 +24763,5 @@
+                     return 1;
+                 }
++                if (tree_round.used) tree_request.note(tree_round, T, a, drafts.data());
+                 // the window's first a + 1 tokens are in the session now (the last output is not: it is next x)
+                 for (int i = 0; i <= a; ++i) consumed.push_back(window[(size_t) i]);
+@@ -24735,4 +24793,6 @@
+                     std::printf("T %d\n", (int) outv[(size_t) i]);
+                     if (hold_on && (int64_t) outv[(size_t) i] == req_hold_id) hold_on = false;
++                    if (context6.enabled()) context6.append(outv[(size_t) i]);
++                    schema6.append(outv[(size_t) i]);
+                     if (dump_on) dump_ids.push_back(outv[(size_t) i]);
+                     if (req_logprobs >= 0) emit_lp_line(ver, i, outv[(size_t) i], req_logprobs, req_allowed);
+@@ -24817,8 +24877,12 @@
+                                              std::chrono::duration<double, std::milli>(Clock::now() - round0).count());
+
+-                if (stock_d6 && timed_round && !from_sfx && chain_n == 0 && T <= 6 && !win_forced) {
++                if (stock_d6 && timed_round && !from_sfx && chain_n == 0 && (T <= 6 || schema6.used) && !win_forced) {
+                     feedback.observe(stock_d6, T, a,
+                         std::chrono::duration<double, std::milli>(Clock::now() - round0).count());
+                 }
++                if (tree_round.used) context6.pending=false;
++                if (context6.enabled() && timed_round) context6.completed(T,a,eos,schema6.used,std::chrono::duration<double,std::milli>(Clock::now()-round0).count());
++                if (schema6.used) schema6.retained+=a;
++                if (context6.pending && timed_round && !eos) context6.observe(T,a);
+                 if (df2_trace != nullptr && timed_round) {
+                     std::fprintf(df2_trace, "R %lld %d %d %d %.3f %d %d |", (long long) p, T, a, from_sfx ? 1 : 0,
+@@ -24836,5 +24900,6 @@
+                 if (spec_cost && use_mtp && timed_round && !from_sfx && !win_forced) policy.observe_probs(dwin_s.data(), T_mtp - 1, a);
+                 if (dc_learning || dc_calib) policy.set_busy_age(std::chrono::duration<double>(Clock::now() - dc_busy_since).count());
+-                if (timed_round && !eos && chain_n == 0 && ((sfx_pad > 0 && from_sfx) || win_forced))   // a window run for its size's sake: its time only
++                if (tree_round.used) { /* keep linear lookup statistics separate */ }
++                else if (timed_round && !eos && chain_n == 0 && ((sfx_pad > 0 && from_sfx) || win_forced))   // a window run for its size's sake: its time only
+                     policy.observe_forced(T, std::chrono::duration<double, std::milli>(Clock::now() - round0).count());
+                 else if (timed_round && !eos && chain_n == 0)
+@@ -25199,4 +25264,6 @@
+             //      every stage - not the CPU share's, the stage helper's or a --peer-device peer's)
+
++            if (context6.enabled()) context6.finish();
++            if (!schema6.plans.empty()) std::fprintf(stderr,"schema6 windows=%u proposed=%u retained=%u\n",schema6.windows,schema6.proposed,schema6.retained);
+             if (feedback.rounds)
+                 std::fprintf(stderr, "qwen-d6 feedback rounds=%u wider=%u shorter=%u\n",

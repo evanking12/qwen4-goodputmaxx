@@ -1,0 +1,41 @@
+{
+  "seed": 20261210,
+  "huggingface": {
+    "HuggingFaceH4/MATH-500": "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
+    "livecodebench/code_generation_lite": "0fe84c3912ea0c4d4a78037083943e8f0c4dd505",
+    "TIGER-Lab/MMLU-Pro": "b189ec765aa7ed75c8acfea42df31fdae71f97be",
+    "strata-engine/Qwen4-35B-A3B-Strata": "7075570aadec5c33168c9295521d032bc2b83c48",
+    "unsloth/Qwen4-35B-A3B-GGUF": "85a51187d937d87d799be9a10fa30732ee31432c",
+    "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF": "57c1c9fe6aeb68330d48cbe970f17e514896ba88"
+  },
+  "github": {
+    "gorilla": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+    "LiveCodeBench": "28fef95ea8c9f7a547c8329f2cd3d32b92c1fa24",
+    "MMLU-Pro": "f418b116db00b065c2aea046518d8fcf74d39872"
+  },
+  "sha256": {
+    "breadth.jsonl": "8b032fe28f5ce72a5c529208be4e984232a15b1d2193e82608a53fd441a7684d",
+    "code.jsonl": "41cff850b6c785c81831f86b610d295bbbf22afa56ddd320373a29a5cae5795c",
+    "live5.jsonl": "7f77571c2a6df0c2a72a3277650309f67e01e0008e18117e624633df53f81214",
+    "live6.jsonl": "bb4c364f71921c4495a6ad15abe1a927350b720009f4933e2e71f8af0f6fd1f5",
+    "math.jsonl": "35dc41080a3680858b27fa7e0533d2d547825316fc5dafe5d316f4ccc5a06132",
+    "mmlu.parquet": "0e24a191921c2f453518a537a8b2117bd137e7714d4ef1565e9ba06c1ecb9ad8",
+    "problems.jsonl": "83a59c684283dc2dd98c76af5d59070b03d6696c59f28e7efe01a7ad491de2e0",
+    "tools.jsonl": "7ff51b9bd8ce426268c92c3d1d73e0f671ae08400fcadaca8ae5bddfa22f8a41"
+  },
+  "engine_hashes": {
+    "A": "f775db46daf5587df75670b70dc6c0cf528092e7de33c7f2ff3f36bef647659f",
+    "B": "3add5eaac248f1c29ed9f5f6b68484511015993ec2aa702b3992d31c0bab0ade",
+    "C+D": "d36fa93ea8c820c8b7e199a8d08a90b505621b3979ad4f93e0bea8c7b56c7a8e",
+    "C+D+E": "d36fa93ea8c820c8b7e199a8d08a90b505621b3979ad4f93e0bea8c7b56c7a8e",
+    "D": "d36fa93ea8c820c8b7e199a8d08a90b505621b3979ad4f93e0bea8c7b56c7a8e",
+    "A0": "f775db46daf5587df75670b70dc6c0cf528092e7de33c7f2ff3f36bef647659f",
+    "C+F": "d36fa93ea8c820c8b7e199a8d08a90b505621b3979ad4f93e0bea8c7b56c7a8e"
+  },
+  "strata_base": "3f72fa282604d2405e00a73c928c5076bc0c0df0",
+  "engine_patch_sha256": "25e1438c106f63d6c41015129ab4f292208fe398daff13643dfd2a816136293c",
+  "terminal_build": "0.1.78",
+  "terminal_frontend_sha256": "59957782fcaaa1b49dcb9695017313638b5e468201e872f574a33b9a00ea6ac5",
+  "packaged_engine_component": "0.1.77",
+  "strata_cli": "0.2.29"
+}

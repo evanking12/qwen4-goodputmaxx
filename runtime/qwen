@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# One manual experiment per invocation. No model-generated commands are executed.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+client="$here/local/ask.py"
+unit=qwen4-goodputmaxx.service
+full_running() { systemctl --user is-active --quiet "$unit"; }
+live_memory() { python3 "$here/local/vram.py"; }
+# Use normal CPU priority on this Qwen desktop. Strata otherwise adds +5 on Radeon systems.
+case "${1:-help}" in
+  start|full)
+    engine_nice=${STRATA_ENGINE_NICE:-0}
+    if [[ ! $engine_nice =~ ^([0-9]|1[0-9])$ ]]; then
+      echo 'STRATA_ENGINE_NICE accepts integers from 0 to 19.' >&2
+      exit 2
+    fi ;;
+esac
+case "${1:-help}" in
+  full)
+    export STRATA_ENGINE_NICE="$engine_nice"
+    shift
+    exec python3 "$here/local/full_gpu.py" "$@" ;;
+  start)
+    shift
+    if (( $# > 1 )) || { (( $# == 1 )) && [[ $1 != --mmap-experts ]]; }; then
+      echo 'Use ./qwen start [--mmap-experts].' >&2
+      exit 2
+    fi
+    dense_arena=${STRATA_DENSE_ARENA-1}
+    case "$dense_arena" in 0|1) ;; *) echo 'STRATA_DENSE_ARENA accepts 0 or 1.' >&2; exit 2 ;; esac
+    context=${QWEN_CONTEXT_TOKENS-131072}
+    if [[ ! $context =~ ^[1-9][0-9]*$ ]]; then
+      echo 'QWEN_CONTEXT_TOKENS must be a positive integer.' >&2
+      exit 2
+    fi
+    fewrows=${STRATA_PF_FEWROWS-0}
+    case "$fewrows" in 0|1) ;; *) echo 'STRATA_PF_FEWROWS accepts 0 or 1.' >&2; exit 2 ;; esac
+    kernel_env=(--setenv="STRATA_ENGINE_NICE=$engine_nice")
+    for knob in STRATA_DEQUANT_WIDE STRATA_QSA_SPLIT_ATTN; do
+      if [[ $context == 131072 || $context == 262144 || -v $knob ]]; then
+        value=${!knob-1}
+        case "$value" in 0|1) ;; *) echo "$knob accepts 0 or 1." >&2; exit 2 ;; esac
+        kernel_env+=(--setenv="$knob=$value")
+      fi
+    done
+    parallel=${QWEN_PARALLEL-1}
+    if [[ ! $parallel =~ ^[1-9][0-9]*$ ]]; then
+      echo 'QWEN_PARALLEL must be a positive integer.' >&2
+      exit 2
+    fi
+    elastic=0
+    if [[ $context == 131072 && $parallel == 1 ]]; then elastic=1; fi
+    elastic=${QWEN_ELASTIC-$elastic}
+    case "$elastic" in 0|1) ;; *) echo 'QWEN_ELASTIC accepts 0 or 1.' >&2; exit 2 ;; esac
+    if [[ $elastic == 1 && ( $context != 131072 || $parallel != 1 ) ]]; then
+      echo 'QWEN_ELASTIC=1 requires 131072 context tokens and QWEN_PARALLEL=1.' >&2
+      exit 2
+    fi
+    drafting=mtp
+    if [[ $elastic == 1 ]]; then drafting=dflash2; fi
+    drafting=${QWEN_DRAFTING-$drafting}
+    case "$drafting" in mtp|dflash2) ;; *) echo 'QWEN_DRAFTING accepts mtp or dflash2.' >&2; exit 2 ;; esac
+    if [[ $drafting == dflash2 && $elastic != 1 ]]; then
+      echo 'The tested DFlash2 preset requires elastic 128K at parallelism 1.' >&2
+      exit 2
+    fi
+    policy=stock
+    if [[ $drafting == dflash2 ]]; then policy=adaptive; fi
+    policy=${QWEN_DFLASH_POLICY-$policy}
+    if [[ $policy != stock && ( $policy != adaptive || $drafting != dflash2 ) ]]; then
+      echo 'QWEN_DFLASH_POLICY accepts stock or adaptive. Adaptive requires DFlash2.' >&2
+      exit 2
+    fi
+    expert_kernel=stock
+    if [[ $policy == adaptive ]]; then expert_kernel=1909; fi
+    expert_kernel=${QWEN_EXPERT_KERNEL-$expert_kernel}
+    if [[ $expert_kernel != stock && ( ( $expert_kernel != 609 && $expert_kernel != 1909 ) || $policy != adaptive ) ]]; then
+      echo 'QWEN_EXPERT_KERNEL accepts stock, 609 or 1909. Grouped kernels require adaptive DFlash2.' >&2
+      exit 2
+    fi
+    kernel_env+=(--setenv="QWEN_EXPERT_KERNEL=$expert_kernel")
+    scheduler=off
+    if [[ $expert_kernel == 1909 ]]; then scheduler=fast; fi
+    scheduler=${QWEN_TOOL_SCHEDULER-$scheduler}
+    if [[ $scheduler != off && ( $scheduler != fast || $expert_kernel != 1909 ) ]]; then
+      echo 'QWEN_TOOL_SCHEDULER accepts fast or off. Fast requires adaptive 1909.' >&2
+      exit 2
+    fi
+    kernel_env+=(--setenv="QWEN_TOOL_SCHEDULER=$scheduler")
+    ple_io=auto
+    if [[ $drafting == dflash2 ]]; then ple_io=ram; fi
+    ple_io=${QWEN_PLE_IO-$ple_io}
+    case "$ple_io" in ram|auto|direct) ;; *) echo 'QWEN_PLE_IO accepts ram, auto or direct.' >&2; exit 2 ;; esac
+    if full_running; then
+      live_context=$(curl -fsS --noproxy '*' http://127.0.0.1:8080/metrics | python3 -c 'import json,sys; print(json.load(sys.stdin)["engine"]["max_context"])')
+      if [[ $live_context != "$context" ]]; then
+        echo 'Run ./qwen stop before switching the context window.' >&2
+        exit 1
+      fi
+    fi
+    if full_running && ! systemctl --user show "$unit" -p Environment --value | tr ' ' '\n' | grep -Fxq "STRATA_DENSE_ARENA=$dense_arena"; then
+      echo 'Run ./qwen stop before switching the dense-weight allocator.' >&2
+      exit 1
+    fi
+    if full_running; then
+      current_env=" $(systemctl --user show "$unit" -p Environment --value) "
+      # A service launched before the switch was exposed used the Ada default of zero.
+      live_fewrows=0
+      if [[ $current_env == *" STRATA_PF_FEWROWS=1 "* ]]; then live_fewrows=1; fi
+      if [[ $live_fewrows != "$fewrows" ]]; then
+        echo 'Run ./qwen stop before switching the few-row prefill kernel.' >&2
+        exit 1
+      fi
+      if [[ $current_env != *" QWEN_PARALLEL=$parallel "* ]]; then
+        echo 'Run ./qwen stop before switching serving parallelism.' >&2
+        exit 1
+      fi
+      if [[ $current_env != *" QWEN_ELASTIC=$elastic "* ]]; then
+        echo 'Run ./qwen stop before switching the KV allocation policy.' >&2
+        exit 1
+      fi
+      if [[ "$current_env" != *" QWEN_DRAFTING=$drafting "* ]]; then
+        echo 'Run ./qwen stop before switching the drafter.' >&2
+        exit 1
+      fi
+      if [[ "$current_env" != *" QWEN_DFLASH_POLICY=$policy "* ]]; then
+        echo 'Run ./qwen stop before switching the DFlash2 verification policy.' >&2
+        exit 1
+      fi
+      if [[ "$current_env" != *" QWEN_PLE_IO=$ple_io "* ]]; then
+        echo 'Run ./qwen stop before switching PLE table placement.' >&2
+        exit 1
+      fi
+      for setting in "${kernel_env[@]}"; do
+        if [[ "$current_env" != *" ${setting#--setenv=} "* ]]; then
+          echo 'Run ./qwen stop before switching kernel settings.' >&2
+          exit 1
+        fi
+      done
+    fi
+    if ! full_running; then
+      echo "Loading Qwen4 GSQ-RCO-IQ2_S and verifying the GPU placement for $context context tokens..."
+      if ! systemd-run --user --quiet --collect --unit="$unit" --service-type=notify \
+        --setenv="STRATA_DENSE_ARENA=$dense_arena" --setenv="QWEN_CONTEXT_TOKENS=$context" --setenv="QWEN_PARALLEL=$parallel" --setenv="QWEN_ELASTIC=$elastic" --setenv="QWEN_DRAFTING=$drafting" --setenv="QWEN_DFLASH_POLICY=$policy" "${kernel_env[@]}" \
+        --setenv="STRATA_PF_FEWROWS=$fewrows" --setenv="QWEN_PLE_IO=$ple_io" --working-directory="$here" -p TimeoutStartSec=200 -p TimeoutStopSec=65 \
+        -p MemoryMax=22G -p MemorySwapMax=256M -p OOMPolicy=kill \
+        -p KillMode=mixed -p KillSignal=SIGINT \
+        /usr/bin/python3 -u "$here/local/full_gpu.py" "$@"; then
+        journalctl --user -u "$unit" -n 10 --no-pager >&2
+        exit 1
+      fi
+    elif (( $# )); then
+      if ! curl -fsS --noproxy '*' http://127.0.0.1:8080/metrics | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["engine"]["arena_mib"] != 0)'; then
+        echo 'Run ./qwen stop before switching the running server to file-backed experts.' >&2
+        exit 1
+      fi
+    fi
+    python3 "$here/local/vram.py" --prepare "$parallel" ;;
+  stats) shift; exec python3 "$here/local/qwen_stats.py" "$@" ;;
+  status)
+    if full_running; then live_memory; else exec strata launch --status; fi ;;
+  vram) live_memory ;;
+  stop)
+    if full_running; then exec systemctl --user stop "$unit"; else echo "qwen4-goodputmaxx service is already stopped."; fi ;;
+  ask) shift; exec python3 "$client" "$@" ;;
+  opencode)
+    shift
+    if ! full_running; then "$here/qwen" start; fi
+    exec opencode "$@" ;;
+  chat)
+    shift
+    if ! full_running; then "$here/qwen" start; fi
+    exec python3 "$client" --chat "$@" ;;
+  *) echo 'Use ./qwen chat | opencode | start | status | vram | stats | stop | ask "your question"'
+     echo 'For independent prompts, ask --one-shot skips saving a turn checkpoint.'
+     echo 'Tool calls use request-local schema drafting and calibrated DFlash2 at 0.75. After stopping, use QWEN_TOOL_SCHEDULER=off qwen start for the previous 1909 profile.'
+     echo 'Adaptive DFlash2 uses grouped experts 1909. After stopping, use QWEN_EXPERT_KERNEL=609 ./qwen start to restore the previous expert kernels.'
+     echo 'Default is adaptive DFlash2 6. After stopping, use QWEN_DFLASH_POLICY=stock ./qwen start for the original 0.35 rule.'
+     echo 'Use QWEN_DRAFTING=mtp ./qwen start after stopping for MTP 4.'
+     echo 'DFlash2 preloads the PLE table in system RAM. After stopping, use QWEN_PLE_IO=auto ./qwen start for automatic placement or direct for SSD reads.'
+     echo 'Low concise Qwen4 ask/chat defaults to 1024 reasoning tokens within 8192 total.'
+     echo 'Use --reasoning-budget 3072 for more thinking or --no-reasoning-budget for the previous behavior.'
+     echo 'DFlash2 ask/chat default to speed. Use --profile precision, speed, terms (experimental) or plain.'
+     echo 'The 128flex default uses elastic INT8 KV, active conversation caching and 10,240 GPU experts at startup.'
+     echo 'After ./qwen stop, use QWEN_ELASTIC=0 ./qwen start for the former fixed 128K profile.'
+     echo 'After ./qwen stop, use QWEN_CONTEXT_TOKENS=65536 ./qwen start for 64K with all experts resident.'
+     echo 'Use QWEN_CONTEXT_TOKENS=32768 ./qwen start --mmap-experts to load the 32K profile.'
+     echo 'Dense-weight pooling is on by default. After ./qwen stop, use STRATA_DENSE_ARENA=0 ./qwen start for the control.'
+     echo 'Omit the question for a fixed prompt. Add --json to ask for a sample with timings.'
+     echo 'For the 256K profile, stop the server then use QWEN_CONTEXT_TOKENS=262144 qwen start.'
+     echo "Use ./qwen stats --watch for live speed, first-token timing, and GPU use."
+     echo 'Browser chat while running: http://127.0.0.1:8080/' ;;
+esac

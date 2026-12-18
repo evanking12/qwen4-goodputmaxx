@@ -1,0 +1,27 @@
+--- a/serve/frontend.py
++++ b/serve/frontend.py
+@@ -2207,13 +2207,20 @@
+         # #5605: a quote that CLOSES a sentence ("... said "Reply with the number only."" + tag + answer) is not the opening of a quotation the tag
+         # is in: a quote right after a non-space character (a full stop, a letter) closes one.  A quote after a space, a bracket, an `=` or at the
+         # start of a line opens one, as in `returns "</think>`.
+-        # (Two lanes fixed #5605; the merge keeps both rules: the pair rule of the app lane, then the closing-quote rule of FIX-ENG.)
+         if not after:
+             return None
+-        if after[0] == before:                       # "</think>" / `</think>`: the tag inside a pair of quotes
+-            return True
+         prev = head[-2:-1]
+-        if prev and not prev.isspace() and prev not in "([{<=:,;":
++        closes = bool(prev) and not prev.isspace() and prev not in "([{<=:,;"
++        if after[0] == before:
++            # A complete string can end the reasoning and another start the reply:
++            # Result: 'x'</think>'x'. An opening quote in e.g. split('</think>')
++            # still quotes the marker. Only examine the current line, including
++            # the part buffered across earlier stream chunks. Keep backticks separate.
++            if closes and before in ("'", '"') and re.search(
++                    r"""(?:^|[\s(\[{=,:])(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")\Z""", head):
++                return False
++            return True
++        if closes:
+             return False
+         return after[0] not in "\r\n"
+ 
